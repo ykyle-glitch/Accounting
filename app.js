@@ -1,24 +1,28 @@
 /* =========================================================
    Accounting Management System
-   Modules: Chart of Accounts · Transactions · Trial Balance · Adjustments
-   Data is saved in Supabase (Postgres). If config.js has no keys yet,
-   it falls back to this browser's localStorage so the app still works.
+   Pages: Dashboard · Chart of Accounts · Transactions · Journal Entries ·
+          Adjusting Entries · Trial Balance · Adjusted Trial Balance ·
+          Income Statement · Owner's Equity · Financial Position · Cash Flow
+   Data is saved in Supabase (Postgres). Until a database is connected
+   (use the "Set up database" button) it is kept in this browser.
    ========================================================= */
 (() => {
   'use strict';
 
   /* ---------- Constants & helpers ---------- */
-  const STORE_KEY = 'ams-v1';              // local mode: everything
-  const SETTINGS_KEY = 'ams-settings-v1';  // database mode: only the period settings
+  const STORE_KEY = 'ams-v1';              // browser-only mode: everything
+  const SETTINGS_KEY = 'ams-settings-v1';  // database mode: only the year settings
   const GUIDE_KEY = 'ams-guide-hidden';
-
-  // Supabase connection (keys live in config.js)
-  const CFG_OK = !!(window.SUPABASE_URL && window.SUPABASE_ANON_KEY &&
-    !/YOUR-/i.test(window.SUPABASE_URL + window.SUPABASE_ANON_KEY));
-  const sb = (CFG_OK && window.supabase && window.supabase.createClient)
-    ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY) : null;
-  const useDB = !!sb;
+  const CFG_KEY = 'ams-supabase-config';   // keys pasted into the setup wizard
+  const CUR = '₱';
   const NORMAL = { Asset: 'Debit', Liability: 'Credit', Equity: 'Credit', Revenue: 'Credit', Expense: 'Debit' };
+  const TYPE_HELP = {
+    Asset: 'Things the business owns, like cash or equipment.',
+    Liability: 'Money the business owes to others.',
+    Equity: "The owner's share: money put in or taken out.",
+    Revenue: 'Money the business earns.',
+    Expense: 'Money spent to run the business.'
+  };
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -27,6 +31,7 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
   const money = n => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtCur = n => (n < 0 ? '−' : '') + CUR + money(Math.abs(n));
   const parseAmt = s => {
     const t = String(s || '').replace(/,/g, '').trim();
     if (t === '') return 0;
@@ -53,6 +58,7 @@
     const dt = new Date(Date.UTC(y, m - 1, d + n));
     return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
   };
+  const byCode = (a, b) => a.code.localeCompare(b.code, undefined, { numeric: true });
 
   let toastTimer;
   function toast(msg, isError = false) {
@@ -60,7 +66,51 @@
     t.textContent = msg;
     t.className = 'show' + (isError ? ' error' : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.className = ''), 3200);
+    toastTimer = setTimeout(() => (t.className = ''), 3800);
+  }
+
+  /* ---------- Database connection (Supabase) ---------- */
+  function readCfg() {
+    try {
+      const c = JSON.parse(localStorage.getItem(CFG_KEY));
+      if (c && c.url && c.key) return c;
+    } catch (e) { /* ignore */ }
+    const u = window.SUPABASE_URL, k = window.SUPABASE_ANON_KEY;
+    if (u && k && !/YOUR-/i.test(u + k)) return { url: u, key: k };
+    return null;
+  }
+  const cfg = readCfg();
+  const hasSdk = !!(window.supabase && window.supabase.createClient);
+  const mkClient = c => window.supabase.createClient(c.url, c.key);
+  const sb = cfg && hasSdk ? mkClient(cfg) : null;
+  const useDB = !!sb;
+
+  // Turns a technical database error into a plain-language message
+  function explainErr(err) {
+    const m = String((err && (err.message || err.details)) || err || '');
+    const code = err && err.code;
+    if (code === 'PGRST204' || code === '42703' || /column .*status.* does not exist|'status' column/i.test(m))
+      return { kind: 'migrate', msg: 'Your database needs a small update (a new "status" column). Run the SQL in step 3 again. It is safe to run twice.' };
+    if (code === 'PGRST205' || code === '42P01' || /could not find the table|relation .* does not exist/i.test(m))
+      return { kind: 'tables', msg: "Connected, but the tables don't exist yet. Do step 3 (copy and run the SQL)." };
+    if (code === '42501' || /permission denied|row-level security/i.test(m))
+      return { kind: 'perm', msg: 'Supabase blocked access. Run the SQL in step 3 again. It sets the access rules.' };
+    if (/invalid api key|jwt|apikey/i.test(m) || (err && err.status === 401))
+      return { kind: 'key', msg: 'Supabase did not accept that key. Copy the public "anon" or "publishable" key again.' };
+    if (/failed to fetch|networkerror|load failed|fetch/i.test(m))
+      return { kind: 'network', msg: "Couldn't reach Supabase. Check your internet and that the Project URL is exactly right." };
+    return { kind: 'other', msg: m || 'Something went wrong.' };
+  }
+
+  // Checks that the three tables (and the status column) are usable
+  async function probe(client) {
+    try {
+      for (const [t, cols] of [['accounts', 'code'], ['entries', 'id,status'], ['entry_lines', 'id']]) {
+        const r = await client.from(t).select(cols).limit(1);
+        if (r.error) return { ok: false, ...explainErr(r.error) };
+      }
+      return { ok: true };
+    } catch (e) { return { ok: false, ...explainErr(e) }; }
   }
 
   /* ---------- State ---------- */
@@ -76,82 +126,106 @@
   ].map(([code, name, type, normal]) => ({ code, name, type, normal: normal || NORMAL[type] }));
 
   const freshState = () => ({
-    settings: { mode: 'calendar', fyStart: 4, year: new Date().getFullYear() },
+    settings: { mode: 'calendar', fyStart: 4, year: new Date().getFullYear(), biz: 'My Business' },
     accounts: defaultAccounts(),
-    entries: [] // { id, kind: 'transaction'|'adjustment', date, desc, comment, lines: [{acct, debit, credit}] }
+    // { id, kind: 'transaction'|'adjustment', status: 'recorded'|'pending', date, desc, comment, lines: [{acct, debit, credit}] }
+    entries: []
   });
 
   let state = loadState();
 
-  // Local mode restores everything; database mode restores only the period
-  // settings here (accounts and entries are fetched from Supabase on start).
+  function readLocalData() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE_KEY));
+      if (raw && raw.settings && Array.isArray(raw.accounts) && Array.isArray(raw.entries)) return raw;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
   function loadState() {
     const s = freshState();
     try {
-      const raw = JSON.parse(localStorage.getItem(useDB ? SETTINGS_KEY : STORE_KEY));
-      if (useDB) { if (raw && raw.mode && raw.year) s.settings = raw; }
-      else if (raw && raw.settings && Array.isArray(raw.accounts) && Array.isArray(raw.entries)) return raw;
+      if (useDB) {
+        const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+        if (raw && raw.mode && raw.year) s.settings = { ...s.settings, ...raw };
+      } else {
+        const raw = readLocalData();
+        if (raw) { raw.entries.forEach(e => { if (!e.status) e.status = 'recorded'; }); raw.settings = { ...s.settings, ...raw.settings }; return raw; }
+      }
     } catch (e) { /* ignore */ }
     return s;
   }
   function save() {
     try { localStorage.setItem(useDB ? SETTINGS_KEY : STORE_KEY, JSON.stringify(useDB ? state.settings : state)); }
-    catch (e) { toast('Could not save to this browser (storage is full or blocked).', true); }
+    catch (e) { toast('Could not save in this browser (storage is full or blocked).', true); }
   }
 
-  /* ---------- Data layer (Supabase) ----------
-     Every method does nothing in local mode, so the rest of the app
-     does not need to care which mode it is running in. */
+  /* ---------- Data layer ----------
+     Every method does nothing in browser-only mode, so the rest of the
+     app does not need to care which mode it is running in. */
   const unwrap = r => { if (r.error) throw r.error; return r.data; };
-  const entryRow = e => ({ id: e.id, kind: e.kind, entry_date: e.date, description: e.desc, comment: e.comment || '' });
+  const entryRow = e => ({ id: e.id, kind: e.kind, status: e.status || 'recorded', entry_date: e.date, description: e.desc, comment: e.comment || '' });
   const lineRows = e => e.lines.map((l, i) => ({ entry_id: e.id, line_no: i, acct_code: l.acct, debit: l.debit, credit: l.credit }));
 
-  const store = {
-    async load() {
-      const accounts = unwrap(await sb.from('accounts').select('code,name,type,normal').order('code'));
-      const rows = unwrap(await sb.from('entries')
-        .select('id,kind,entry_date,description,comment,entry_lines(line_no,acct_code,debit,credit)')
-        .order('entry_date'));
-      return {
-        accounts,
-        entries: rows.map(r => ({
-          id: r.id, kind: r.kind, date: r.entry_date, desc: r.description, comment: r.comment || '',
-          lines: (r.entry_lines || []).slice().sort((a, b) => a.line_no - b.line_no)
-            .map(l => ({ acct: l.acct_code, debit: Number(l.debit), credit: Number(l.credit) }))
-        }))
-      };
-    },
-    async addAccount(a) {
-      if (useDB) unwrap(await sb.from('accounts').insert(a));
-    },
-    async removeAccount(code) {
-      if (useDB) unwrap(await sb.from('accounts').delete().eq('code', code));
-    },
-    async addEntry(e) {
-      if (!useDB) return;
-      unwrap(await sb.from('entries').insert(entryRow(e)));
-      const res = await sb.from('entry_lines').insert(lineRows(e));
-      if (res.error) {
-        await sb.from('entries').delete().eq('id', e.id); // undo the half-saved entry
-        throw res.error;
+  function makeStore(client) {
+    return {
+      async load() {
+        const accounts = unwrap(await client.from('accounts').select('code,name,type,normal').order('code'));
+        const rows = unwrap(await client.from('entries')
+          .select('id,kind,status,entry_date,description,comment,entry_lines(line_no,acct_code,debit,credit)')
+          .order('entry_date'));
+        return {
+          accounts,
+          entries: rows.map(r => ({
+            id: r.id, kind: r.kind, status: r.status || 'recorded', date: r.entry_date, desc: r.description, comment: r.comment || '',
+            lines: (r.entry_lines || []).slice().sort((a, b) => a.line_no - b.line_no)
+              .map(l => ({ acct: l.acct_code, debit: Number(l.debit), credit: Number(l.credit) }))
+          }))
+        };
+      },
+      async addAccount(a) { if (client) unwrap(await client.from('accounts').insert(a)); },
+      async updateAccount(oldCode, a) { if (client) unwrap(await client.from('accounts').update(a).eq('code', oldCode)); }, // lines follow a code change (on update cascade)
+      async removeAccount(code) { if (client) unwrap(await client.from('accounts').delete().eq('code', code)); },
+      async addEntry(e) {
+        if (!client) return;
+        unwrap(await client.from('entries').insert(entryRow(e)));
+        const res = await client.from('entry_lines').insert(lineRows(e));
+        if (res.error) {
+          await client.from('entries').delete().eq('id', e.id); // undo the half-saved entry
+          throw res.error;
+        }
+      },
+      async updateEntry(e, prev) {
+        if (!client) return;
+        const oldIds = unwrap(await client.from('entry_lines').select('id').eq('entry_id', e.id)).map(r => r.id);
+        unwrap(await client.from('entries').update(entryRow(e)).eq('id', e.id));
+        const ins = await client.from('entry_lines').insert(lineRows(e)).select('id');
+        if (ins.error) { await client.from('entries').update(entryRow(prev)).eq('id', e.id); throw ins.error; }
+        if (oldIds.length) {
+          const del = await client.from('entry_lines').delete().in('id', oldIds);
+          if (del.error) {
+            await client.from('entry_lines').delete().in('id', ins.data.map(r => r.id));
+            await client.from('entries').update(entryRow(prev)).eq('id', e.id);
+            throw del.error;
+          }
+        }
+      },
+      async setStatus(id, status) { if (client) unwrap(await client.from('entries').update({ status }).eq('id', id)); },
+      async removeEntry(id) { if (client) unwrap(await client.from('entries').delete().eq('id', id)); }, // lines go by cascade
+      async replaceAll(accounts, entries) {
+        if (!client) return;
+        unwrap(await client.from('entries').delete().not('id', 'is', null));
+        unwrap(await client.from('accounts').delete().not('code', 'is', null));
+        unwrap(await client.from('accounts').insert(accounts));
+        if (entries.length) {
+          unwrap(await client.from('entries').insert(entries.map(entryRow)));
+          unwrap(await client.from('entry_lines').insert(entries.flatMap(lineRows)));
+        }
       }
-    },
-    async removeEntry(id) {
-      if (useDB) unwrap(await sb.from('entries').delete().eq('id', id)); // lines are removed by cascade
-    },
-    async replaceAll(accounts, entries) {
-      if (!useDB) return;
-      unwrap(await sb.from('entries').delete().not('id', 'is', null));
-      unwrap(await sb.from('accounts').delete().not('code', 'is', null));
-      unwrap(await sb.from('accounts').insert(accounts));
-      if (entries.length) {
-        unwrap(await sb.from('entries').insert(entries.map(entryRow)));
-        unwrap(await sb.from('entry_lines').insert(entries.flatMap(lineRows)));
-      }
-    }
-  };
+    };
+  }
+  const store = makeStore(sb);
 
-  const fail = err => { console.error(err); toast('Database error: ' + ((err && err.message) || err), true); };
+  const fail = err => { console.error(err); toast(explainErr(err).msg, true); };
 
   // Runs a database action with the button disabled; returns true on success.
   async function guarded(btn, fn) {
@@ -165,14 +239,150 @@
     const el = $('#dbStatus');
     if (!el) return;
     const map = {
-      loading: ['Connecting to Supabase…', 'loading'],
-      ok: ['☁ Supabase connected', 'ok'],
-      local: ['💾 Saving in this browser only (Supabase not set up)', 'local'],
-      error: ['⚠ Supabase connection failed', 'error']
+      loading: ['Connecting…', 'loading'],
+      ok: ['Database connected', 'ok'],
+      local: ['Set up database', 'local'],
+      error: ['Fix database', 'error']
     };
     el.textContent = map[kind][0];
-    el.className = 'db-status ' + map[kind][1];
-    el.title = detail || '';
+    el.className = 'db-pill ' + map[kind][1];
+    el.title = detail || (kind === 'local' ? 'Your data is only saved in this browser. Click to save it online with Supabase.' : 'Database settings');
+  }
+
+  /* ---------- Database setup wizard ---------- */
+  function checkKeyShape(url, key) {
+    if (!/^https?:\/\/[^\s/]+/i.test(url)) return 'The Project URL should look like https://abcdxyz.supabase.co';
+    if (key.length < 20) return 'That key looks too short. Copy the whole thing.';
+    if (/^sb_secret_/i.test(key)) return 'That is a SECRET key. Please use the public one (called "anon" or "publishable").';
+    const parts = key.split('.');
+    if (parts.length === 3) {
+      try {
+        const p = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (p.role === 'service_role') return 'That is the secret "service_role" key. Please use the public "anon" key instead.';
+      } catch (e) { /* not decodable: let Supabase decide */ }
+    }
+    return '';
+  }
+  const cleanUrl = u => u.trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+  const showMsg = (el, kind, text) => { el.hidden = false; el.className = 'alert ' + kind; el.textContent = text; };
+
+  function openDbWizard(reason) {
+    const dlg = $('#dbDialog');
+    if (!dlg || !dlg.showModal) { toast('Your browser cannot show the setup window. Please update it.', true); return; }
+    const saved = (() => { try { return JSON.parse(localStorage.getItem(CFG_KEY)); } catch (e) { return null; } })();
+    const cur = readCfg() || {};
+    const sql = window.AMS_SCHEMA_SQL || '-- Open the file supabase-schema.sql in your project folder and paste its contents here.';
+
+    dlg.innerHTML = `<div class="dlg-in">
+      <div class="dlg-head">
+        <div><h2>Save your data online</h2>
+        <p class="muted">Supabase is a free online database. You only set it up once (about 5 minutes). Until then your data stays in this browser only.</p></div>
+        <button class="dlg-x" type="button" data-close aria-label="Close">✕</button>
+      </div>
+      <div class="alert bad" id="wzReason" hidden></div>
+      <ol class="wiz">
+        <li class="wstep" id="wz1"><span class="wnum">1</span><div class="wbody">
+          <h3>Make a free Supabase project</h3>
+          <ol class="mini-steps">
+            <li>Open Supabase and sign up (Google or GitHub is quickest).</li>
+            <li>Press <b>New project</b>. Name it <i>accounting</i>, make up a database password (write it down), and pick the region closest to you.</li>
+            <li>Press <b>Create new project</b> and wait about 2 minutes.</li>
+          </ol>
+          <a class="btn primary" href="https://supabase.com/dashboard" target="_blank" rel="noopener">Open Supabase ↗</a>
+        </div></li>
+        <li class="wstep" id="wz2"><span class="wnum">2</span><div class="wbody">
+          <h3>Paste your two keys</h3>
+          <p>Inside your project press the <b>Connect</b> button at the top (or go to <b>Project Settings → API</b>). Copy these two things:</p>
+          <div class="field"><label for="wzUrl">Project URL</label><input id="wzUrl" placeholder="https://abcdxyz.supabase.co" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="wzKey">Public key (named "anon" or "publishable")</label><input id="wzKey" placeholder="eyJhbGciOi…  or  sb_publishable_…" autocomplete="off" spellcheck="false">
+            <small class="hint">Never paste the secret or "service_role" key.</small></div>
+          <button class="btn secondary" id="wzTest" type="button">Test connection</button>
+          <div class="alert" id="wzMsg2" hidden></div>
+        </div></li>
+        <li class="wstep" id="wz3"><span class="wnum">3</span><div class="wbody">
+          <h3>Create the tables (one copy and paste)</h3>
+          <p>In Supabase open <b>SQL Editor</b> (left menu) → <b>New query</b>. Paste the SQL below and press <b>Run</b>. You should see "Success".</p>
+          <textarea class="sql" id="wzSql" readonly spellcheck="false"></textarea>
+          <div class="row">
+            <button class="btn soft" id="wzCopy" type="button">Copy the SQL</button>
+            <a class="btn ghost" id="wzSqlLink" href="https://supabase.com/dashboard" target="_blank" rel="noopener">Open SQL Editor ↗</a>
+            <button class="btn secondary" id="wzCheck" type="button">Check my database</button>
+          </div>
+          <div class="alert" id="wzMsg3" hidden></div>
+          <div class="row" id="wzAfter" hidden>
+            <button class="btn primary" id="wzStart" type="button">Start using my database</button>
+            <button class="btn ghost" id="wzUpload" type="button" hidden>Copy my current browser data into the database</button>
+          </div>
+        </div></li>
+      </ol>
+      <div class="dlg-foot">
+        <button class="btn ghost" type="button" data-close>Not now, keep using this browser only</button>
+        ${saved ? '<button class="link-danger" type="button" id="wzOff">Disconnect database</button>' : ''}
+      </div></div>`;
+
+    const url = $('#wzUrl', dlg), key = $('#wzKey', dlg), sqlBox = $('#wzSql', dlg);
+    url.value = cur.url || ''; key.value = cur.key || ''; sqlBox.value = sql;
+    if (reason) showMsg($('#wzReason', dlg), 'bad', reason);
+
+    const syncLink = () => {
+      const m = cleanUrl(url.value).match(/^https:\/\/([a-z0-9]+)\.supabase\.co/i);
+      $('#wzSqlLink', dlg).href = m ? `https://supabase.com/dashboard/project/${m[1]}/sql/new` : 'https://supabase.com/dashboard';
+    };
+    url.addEventListener('input', syncLink); syncLink();
+
+    const clientFromForm = () => {
+      const u = cleanUrl(url.value), k = key.value.trim();
+      const bad = checkKeyShape(u, k);
+      if (bad) { showMsg($('#wzMsg2', dlg), 'bad', bad); return null; }
+      if (!hasSdk) { showMsg($('#wzMsg2', dlg), 'bad', "The Supabase helper didn't load. Check your internet connection and refresh the page."); return null; }
+      return { c: { url: u, key: k }, client: mkClient({ url: u, key: k }) };
+    };
+
+    $('#wzTest', dlg).addEventListener('click', async e => {
+      const made = clientFromForm(); if (!made) return;
+      const btn = e.currentTarget; btn.disabled = true;
+      const r = await probe(made.client); btn.disabled = false;
+      if (r.ok || ['tables', 'migrate', 'perm'].includes(r.kind)) {
+        try { localStorage.setItem(CFG_KEY, JSON.stringify(made.c)); } catch (err) { /* ignore */ }
+        $('#wz2', dlg).classList.add('done');
+        showMsg($('#wzMsg2', dlg), 'ok', r.ok ? 'Connected! Your tables are ready too. Press "Check my database" in step 3.' : 'Connected! Now do step 3 to create the tables.');
+      } else showMsg($('#wzMsg2', dlg), 'bad', r.msg);
+    });
+
+    $('#wzCopy', dlg).addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(sqlBox.value); toast('Copied! Now paste it in the Supabase SQL Editor.'); }
+      catch (e) { sqlBox.select(); document.execCommand && document.execCommand('copy'); toast('Copied! Now paste it in the Supabase SQL Editor.'); }
+    });
+
+    $('#wzCheck', dlg).addEventListener('click', async e => {
+      const made = clientFromForm();
+      if (!made) { showMsg($('#wzMsg3', dlg), 'bad', 'Fill in step 2 first.'); return; }
+      const btn = e.currentTarget; btn.disabled = true;
+      const r = await probe(made.client); btn.disabled = false;
+      const msg = $('#wzMsg3', dlg);
+      if (!r.ok) { showMsg(msg, 'bad', r.msg + (r.kind === 'tables' || r.kind === 'migrate' ? ' (If you just ran it, wait 10 seconds and press Check again.)' : '')); return; }
+      try { localStorage.setItem(CFG_KEY, JSON.stringify(made.c)); } catch (err) { /* ignore */ }
+      $('#wz2', dlg).classList.add('done'); $('#wz3', dlg).classList.add('done');
+      showMsg(msg, 'ok', 'All set! Your database is ready.');
+      $('#wzAfter', dlg).hidden = false;
+      const local = readLocalData();
+      if (!useDB && local && local.entries.length) $('#wzUpload', dlg).hidden = false;
+      $('#wzUpload', dlg).onclick = async ev => {
+        const b = ev.currentTarget; b.disabled = true;
+        try { await makeStore(made.client).replaceAll(local.accounts, local.entries); toast(' Your data is now in the database.'); b.hidden = true; }
+        catch (err) { fail(err); b.disabled = false; }
+      };
+    });
+
+    $('#wzStart', dlg).addEventListener('click', () => location.reload());
+    const off = $('#wzOff', dlg);
+    if (off) off.addEventListener('click', () => {
+      if (!confirm('Stop using the database and go back to saving only in this browser?')) return;
+      try { localStorage.removeItem(CFG_KEY); } catch (e) { /* ignore */ }
+      location.reload();
+    });
+    dlg.onclick = e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); };
+    dlg.showModal();
   }
 
   /* ---------- Accounting period (calendar or fiscal year) ---------- */
@@ -192,101 +402,220 @@
   const inPeriod = d => { const p = period(); return d >= p.start && d <= p.end; };
   const accountByCode = code => state.accounts.find(a => a.code === code);
   const usageCount = code => state.entries.reduce((n, e) => n + e.lines.filter(l => l.acct === code).length, 0);
+  const isRec = e => e.status !== 'pending';
 
-  /* ---------- Period bar ---------- */
   function setupPeriodBar() {
     $('#pstart').innerHTML = MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
-    $('#pmode').addEventListener('change', e => {
-      state.settings.mode = e.target.value;
-      save(); renderAll();
-    });
-    $('#pstart').addEventListener('change', e => {
-      state.settings.fyStart = Number(e.target.value);
-      save(); renderAll();
-    });
+    const changed = () => { cancelEdits(); save(); renderAll(); };
+    $('#pmode').addEventListener('change', e => { state.settings.mode = e.target.value; changed(); });
+    $('#pstart').addEventListener('change', e => { state.settings.fyStart = Number(e.target.value); changed(); });
     $('#pyear').addEventListener('change', e => {
       const y = Number(e.target.value);
       if (!Number.isInteger(y) || y < 2000 || y > 2100) {
-        toast('Please enter a year between 2000 and 2100.', true);
+        toast('Please type a year between 2000 and 2100.', true);
         e.target.value = state.settings.year;
         return;
       }
-      state.settings.year = y;
-      save(); renderAll();
+      state.settings.year = y; changed();
+    });
+    $('#bizName').addEventListener('input', e => { state.settings.biz = e.target.value.slice(0, 60); save(); fillDocHeads(); });
+    $('#periodToggle').addEventListener('click', e => {
+      const box = $('#periodEdit'); box.hidden = !box.hidden;
+      e.currentTarget.setAttribute('aria-expanded', String(!box.hidden));
+      e.currentTarget.textContent = box.hidden ? 'Change year or business name' : 'Done';
     });
   }
   function renderPeriodBar() {
     const s = state.settings;
-    $('#pmode').value = s.mode;
-    $('#pstart').value = s.fyStart;
-    $('#pyear').value = s.year;
+    $('#pmode').value = s.mode; $('#pstart').value = s.fyStart; $('#pyear').value = s.year;
+    if (document.activeElement !== $('#bizName')) $('#bizName').value = s.biz || '';
     $('#pstartWrap').hidden = s.mode !== 'fiscal';
     $('#pyearLabel').textContent = s.mode === 'fiscal' ? 'Year the fiscal year begins' : 'Year';
-    $('#plabel').textContent = '📅 ' + period().label;
+    $('#plabel').textContent = 'Working on: ' + period().label;
   }
 
-  /* ---------- Tabs ---------- */
+  // Business name and dates at the top of every report
+  const longDate = iso => { const [y, m, d] = iso.split('-').map(Number); return `${MONTHS[m - 1]} ${d}, ${y}`; };
+  function fillDocHeads() {
+    const p = period();
+    const biz = (state.settings.biz || '').trim() || 'Your Business';
+    $$('[data-biz]').forEach(el => { el.textContent = biz; });
+    $$('[data-period]').forEach(el => {
+      el.textContent = el.dataset.period === 'asof' ? `As at ${longDate(p.end)}` : `For the year ended ${longDate(p.end)}`;
+    });
+  }
+
+  /* ---------- Navigation ---------- */
+  function openMenu() {
+    document.body.classList.add('nav-open');
+    $('#scrim').hidden = false;
+    $('#menuBtn').setAttribute('aria-expanded', 'true');
+  }
+  function closeMenu() {
+    document.body.classList.remove('nav-open');
+    $('#scrim').hidden = true;
+    $('#menuBtn').setAttribute('aria-expanded', 'false');
+  }
+  function showTab(name) {
+    if (!$('#tab-' + name)) return;
+    $$('.navbtn').forEach(b => {
+      const on = b.dataset.tab === name;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    $$('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+    document.body.dataset.tab = name;
+    closeMenu();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
   function setupTabs() {
-    $$('.tab').forEach(btn => btn.addEventListener('click', () => {
-      $$('.tab').forEach(b => b.classList.toggle('active', b === btn));
-      $$('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab));
-      if (btn.dataset.tab === 'trial') renderTrial();
-      if (btn.dataset.tab === 'dashboard') renderDashboard();
-    }));
+    $$('.navbtn').forEach(btn => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
+    document.addEventListener('click', e => {
+      const g = e.target.closest('[data-goto]');
+      if (g) showTab(g.dataset.goto);
+    });
   }
 
   /* =========================================================
      1. CHART OF ACCOUNTS
      ========================================================= */
+  let accFilter = '';
+
+  function suggestCode(type) {
+    const base = { Asset: 1000, Liability: 2000, Equity: 3000, Revenue: 4000, Expense: 5000 }[type];
+    const used = state.accounts.map(a => Number(a.code)).filter(n => n >= base && n < base + 1000);
+    let next = used.length ? Math.max(...used) + 10 : base;
+    while (accountByCode(String(next))) next += 10;
+    return String(next);
+  }
+
+  const typeOptions = selected => Object.keys(NORMAL).map(t => `<option${t === selected ? ' selected' : ''}>${t}</option>`).join('');
+
+  // Shared checks for the "add" form and the "edit" window.
+  // selfCode is the account being edited (null when adding a new one).
+  function validateAccount(form, selfCode) {
+    $$('.invalid', form).forEach(x => x.classList.remove('invalid'));
+    $$('.err', form).forEach(x => (x.textContent = ''));
+    const code = form.code.value.trim();
+    const name = form.name.value.trim().replace(/\s+/g, ' ');
+    let ok = true;
+    const bad = (el, msg) => { el.classList.add('invalid'); el.parentElement.querySelector('.err').textContent = msg; ok = false; };
+    const clash = accountByCode(code);
+    if (!/^\d{3,6}$/.test(code)) bad(form.code, 'Type 3 to 6 digits, like 1010.');
+    else if (clash && clash.code !== selfCode) bad(form.code, `Code ${code} is already used by "${clash.name}".`);
+    if (name.length < 2) bad(form.name, 'Give it a name with at least 2 letters.');
+    else if (state.accounts.some(a => a.code !== selfCode && a.name.toLowerCase() === name.toLowerCase())) bad(form.name, 'You already have an account with this name.');
+    return { ok, code, name };
+  }
+
   function setupAccounts() {
     const form = $('#accountForm');
-    form.type.addEventListener('change', () => { form.normal.value = NORMAL[form.type.value]; });
-    form.code.addEventListener('input', () => { form.code.value = form.code.value.replace(/\D/g, ''); });
+    const syncType = () => {
+      form.normal.value = NORMAL[form.type.value];
+      $('#accTypeHelp').textContent = TYPE_HELP[form.type.value];
+      if (!form.code.dataset.touched) form.code.value = suggestCode(form.type.value);
+    };
+    form.type.addEventListener('change', syncType);
+    form.code.addEventListener('input', () => { form.code.dataset.touched = '1'; form.code.value = form.code.value.replace(/\D/g, ''); });
 
     form.addEventListener('submit', async e => {
       e.preventDefault();
-      $$('.invalid', form).forEach(x => x.classList.remove('invalid'));
-      $$('.err', form).forEach(x => (x.textContent = ''));
-      const code = form.code.value.trim();
-      const name = form.name.value.trim().replace(/\s+/g, ' ');
-      let ok = true;
-      const fail = (el, msg) => { el.classList.add('invalid'); el.parentElement.querySelector('.err').textContent = msg; ok = false; };
-
-      if (!/^\d{3,6}$/.test(code)) fail(form.code, 'Enter 3 to 6 digits.');
-      else if (accountByCode(code)) fail(form.code, `Code ${code} is already used by "${accountByCode(code).name}".`);
-      if (name.length < 2) fail(form.name, 'Name must be at least 2 characters.');
-      else if (state.accounts.some(a => a.name.toLowerCase() === name.toLowerCase())) fail(form.name, 'An account with this name already exists.');
+      const { ok, code, name } = validateAccount(form, null);
       if (!ok) { (form.querySelector('.invalid') || form.code).focus(); return; }
-
       const acc = { code, name, type: form.type.value, normal: form.normal.value };
       if (!(await guarded(form.querySelector('[type=submit]'), () => store.addAccount(acc)))) return;
       state.accounts.push(acc);
-      save(); form.reset(); form.normal.value = NORMAL[form.type.value];
-      renderAll(); toast(`Added account ${code} – ${name}`);
-      form.code.focus();
+      save();
+      delete form.code.dataset.touched; form.name.value = ''; syncType();
+      renderAll(); toast(`Added ${code} · ${name}`);
+      form.name.focus();
     });
 
-    $('#accFilter').addEventListener('change', renderAccounts);
+    $('#accFilter').addEventListener('click', e => {
+      const c = e.target.closest('.chip'); if (!c) return;
+      accFilter = c.dataset.type;
+      $$('#accFilter .chip').forEach(x => x.classList.toggle('active', x === c));
+      renderAccounts();
+    });
 
     $('#accBody').addEventListener('click', async e => {
+      const edit = e.target.closest('[data-edit-acct]');
+      if (edit) { openAccountEditor(edit.dataset.editAcct); return; }
       const btn = e.target.closest('[data-del-acct]');
       if (!btn) return;
       const code = btn.dataset.delAcct;
       const acc = accountByCode(code);
       if (usageCount(code) > 0) {
-        toast(`"${acc.name}" is used in ${usageCount(code)} journal line(s). Delete those entries first.`, true);
+        toast(`"${acc.name}" is already used in ${usageCount(code)} entr${usageCount(code) > 1 ? 'ies' : 'y'}. Delete those entries first.`, true);
         return;
       }
-      if (!confirm(`Remove account ${code} – ${acc.name}?`)) return;
+      if (!confirm(`Remove the account ${code} · ${acc.name}?`)) return;
       if (!(await guarded(btn, () => store.removeAccount(code)))) return;
       state.accounts = state.accounts.filter(a => a.code !== code);
       save(); renderAll(); toast('Account removed.');
     });
+    syncType();
+  }
+
+  // The "Edit" window for one account
+  function openAccountEditor(code) {
+    const acc = accountByCode(code), dlg = $('#accDialog');
+    if (!acc || !dlg || !dlg.showModal) return;
+    const used = usageCount(code);
+    dlg.innerHTML = `<div class="dlg-in">
+      <div class="dlg-head">
+        <div><h2>Edit account</h2>
+          <p class="muted small">${used
+            ? `Used in ${used} entr${used > 1 ? 'ies' : 'y'}. Changes here carry through to those entries and to your reports.`
+            : 'Not used in any entry yet, so you can change anything.'}</p></div>
+        <button class="dlg-x" type="button" data-close aria-label="Close">✕</button>
+      </div>
+      <form class="dlg-form" novalidate>
+        <div class="field"><label for="eaType">Type</label>
+          <select id="eaType" name="type">${typeOptions(acc.type)}</select>
+          <small class="hint" data-typehelp>${esc(TYPE_HELP[acc.type])}</small></div>
+        <div class="field"><label for="eaCode">Code</label>
+          <input id="eaCode" name="code" inputmode="numeric" maxlength="6" value="${esc(acc.code)}" autocomplete="off">
+          <small class="hint">3 to 6 digits. If you change it, every entry using this account follows.</small>
+          <small class="err"></small></div>
+        <div class="field"><label for="eaName">Name</label>
+          <input id="eaName" name="name" maxlength="50" value="${esc(acc.name)}" autocomplete="off">
+          <small class="err"></small></div>
+        <div class="field"><label for="eaNormal">Normal balance</label>
+          <select id="eaNormal" name="normal"><option${acc.normal === 'Debit' ? ' selected' : ''}>Debit</option><option${acc.normal === 'Credit' ? ' selected' : ''}>Credit</option></select>
+          <small class="hint">Change this only for special “contra” accounts, such as Accumulated Depreciation.</small></div>
+        <div class="dlg-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn primary">Save changes</button>
+        </div>
+      </form></div>`;
+    const form = $('.dlg-form', dlg);
+    form.type.addEventListener('change', () => {
+      form.normal.value = NORMAL[form.type.value];
+      $('[data-typehelp]', form).textContent = TYPE_HELP[form.type.value];
+    });
+    form.code.addEventListener('input', () => { form.code.value = form.code.value.replace(/\D/g, ''); });
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const { ok, code: newCode, name } = validateAccount(form, acc.code);
+      if (!ok) { (form.querySelector('.invalid') || form.name).focus(); return; }
+      const next = { code: newCode, name, type: form.type.value, normal: form.normal.value };
+      if (next.code === acc.code && next.name === acc.name && next.type === acc.type && next.normal === acc.normal) { dlg.close(); return; }
+      if (used && (next.type !== acc.type || next.normal !== acc.normal) &&
+          !confirm(`"${acc.name}" is used in ${used} entr${used > 1 ? 'ies' : 'y'}. Changing its type or normal balance changes your reports. Continue?`)) return;
+      if (!(await guarded(form.querySelector('[type=submit]'), () => store.updateAccount(acc.code, next)))) return;
+      const i = state.accounts.findIndex(a => a.code === acc.code);
+      state.accounts[i] = next;
+      if (next.code !== acc.code) state.entries.forEach(en => en.lines.forEach(l => { if (l.acct === acc.code) l.acct = next.code; }));
+      save(); dlg.close(); renderAll(); toast('Account updated.');
+    });
+    dlg.onclick = e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); };
+    dlg.showModal();
+    form.name.focus(); form.name.select();
   }
 
   function renderAccounts() {
-    const f = $('#accFilter').value;
-    const list = state.accounts.filter(a => !f || a.type === f).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+    const list = state.accounts.filter(a => !accFilter || a.type === accFilter).sort(byCode);
     $('#accCount').textContent = `${list.length} of ${state.accounts.length}`;
     $('#accBody').innerHTML = list.length ? list.map(a => {
       const n = usageCount(a.code);
@@ -295,30 +624,53 @@
         <td>${esc(a.name)}</td>
         <td><span class="pill ${a.type}">${a.type}</span></td>
         <td>${a.normal}</td>
-        <td class="num">${n ? n + ' line' + (n > 1 ? 's' : '') : '—'}</td>
-        <td class="num"><button class="link-danger" data-del-acct="${esc(a.code)}" title="${n ? 'In use — cannot delete' : 'Remove this account'}">Remove</button></td>
+        <td class="num">${n ? n + ' time' + (n > 1 ? 's' : '') : '—'}</td>
+        <td class="actions"><button class="link-edit" data-edit-acct="${esc(a.code)}">Edit</button><button class="link-danger" data-del-acct="${esc(a.code)}" title="${n ? 'Already used, cannot remove' : 'Remove this account'}">Remove</button></td>
       </tr>`;
-    }).join('') : `<tr><td colspan="6" class="empty">No accounts to show. Add one using the form above.</td></tr>`;
+    }).join('') : `<tr><td colspan="6" class="empty">Nothing here yet. Add your first account above.</td></tr>`;
   }
 
   /* =========================================================
-     2 & 4. JOURNAL ENTRY FORMS (Transactions and Adjustments)
+     2. BUSINESS TRANSACTIONS and 4. ADJUSTING ENTRIES (forms, with edit)
      ========================================================= */
   const KINDS = {
-    transaction: { host: '#txFormHost', list: '#txList', count: '#txCount', noun: 'transaction', save: 'Save transaction' },
-    adjustment: { host: '#adjFormHost', list: '#adjList', count: '#adjCount', noun: 'adjustment', save: 'Save adjustment' }
+    transaction: { host: '#txFormHost', list: '#txList', count: '#txCount', noun: 'transaction', save: 'Save transaction', tab: 'transactions' },
+    adjustment: { host: '#adjFormHost', list: '#adjList', count: '#adjCount', noun: 'adjusting entry', save: 'Save adjusting entry', tab: 'adjustments' }
+  };
+
+  // One-tap examples: dr = the account that gets the debit, cr = the account that gets the credit
+  const TEMPLATES = {
+    transaction: [
+      { id: 'sale', label: 'A customer paid me', desc: 'Customer paid cash for our service', dr: '1000', cr: '4000' },
+      { id: 'bill', label: 'I billed a customer (pays later)', desc: 'Billed a customer on account', dr: '1100', cr: '4000' },
+      { id: 'collect', label: 'A customer paid what they owed', desc: 'Customer paid the amount billed earlier', dr: '1000', cr: '1100' },
+      { id: 'rent', label: 'I paid rent', desc: 'Paid monthly rent', dr: '5100', cr: '1000' },
+      { id: 'util', label: 'I paid electric, water or internet', desc: 'Paid utilities', dr: '5200', cr: '1000' },
+      { id: 'salary', label: 'I paid salaries', desc: 'Paid staff salaries', dr: '5000', cr: '1000' },
+      { id: 'supplies', label: 'I bought supplies (cash)', desc: 'Bought supplies for cash', dr: '1200', cr: '1000' },
+      { id: 'equip', label: 'I bought equipment (cash)', desc: 'Bought equipment for cash', dr: '1500', cr: '1000' },
+      { id: 'invest', label: 'The owner put in money', desc: 'Owner invested cash in the business', dr: '1000', cr: '3000' },
+      { id: 'draw', label: 'The owner took money out', desc: 'Owner withdrew cash', dr: '3100', cr: '1000' }
+    ],
+    adjustment: [
+      { id: 'sup', label: 'Supplies were used up', desc: 'Supplies used', dr: '5300', cr: '1200', why: 'A count shows some supplies were used up during the period.' },
+      { id: 'dep', label: 'Equipment lost value (depreciation)', desc: 'Record depreciation on equipment', dr: '5500', cr: '1590', why: 'Equipment loses value a little every period. This is that amount.' },
+      { id: 'ins', label: 'Insurance was used up', desc: 'Insurance used up', dr: '5400', cr: '1300', why: 'Part of the prepaid insurance has expired, so it is now an expense.' },
+      { id: 'sal', label: 'Salaries earned but not paid yet', desc: 'Accrued salaries', dr: '5000', cr: '2100', why: 'Employees already worked but have not been paid, so we owe them.' },
+      { id: 'adv', label: 'An advance payment is now earned', desc: 'Earned revenue received in advance', dr: '2200', cr: '4000', why: 'A customer paid us earlier and we have now done the work.' }
+    ]
   };
 
   function acctOptions() {
-    const sorted = [...state.accounts].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
-    return `<option value="">Choose account…</option>` + sorted.map(a => `<option value="${esc(a.code)}">${esc(a.code)} – ${esc(a.name)}</option>`).join('');
+    return `<option value="">Choose an account…</option>` + [...state.accounts].sort(byCode)
+      .map(a => `<option value="${esc(a.code)}">${esc(a.code)} · ${esc(a.name)}</option>`).join('');
   }
 
   function lineHTML() {
     return `<div class="line-row">
       <select name="acct" aria-label="Account">${acctOptions()}</select>
-      <input name="debit" class="amt" inputmode="decimal" placeholder="0.00" aria-label="Debit amount" autocomplete="off">
-      <input name="credit" class="amt" inputmode="decimal" placeholder="0.00" aria-label="Credit amount" autocomplete="off">
+      <input name="debit" class="amt" inputmode="decimal" placeholder="Debit 0.00" aria-label="Debit amount" autocomplete="off">
+      <input name="credit" class="amt" inputmode="decimal" placeholder="Credit 0.00" aria-label="Credit amount" autocomplete="off">
       <button type="button" class="icon-btn" data-act="remove-line" title="Remove this line" aria-label="Remove line">✕</button>
     </div>`;
   }
@@ -326,42 +678,153 @@
   function formHTML(kind) {
     const adj = kind === 'adjustment';
     return `<form class="entry-form" data-kind="${kind}" novalidate>
+      <div class="edit-banner" data-edit-banner hidden>
+        <span>Editing <b data-edit-title></b>. Change what you need, then press Save changes.</span>
+        <button type="button" class="btn tiny" data-act="cancel-edit">Cancel editing</button>
+      </div>
+      <div data-tplwrap>
+        <div class="step">${adj ? 'What needs fixing?' : 'What happened?'}
+          <small>Pick one and we fill most of the form for you.</small></div>
+        <div class="tpls" data-tpls></div>
+      </div>
+
+      <div class="step">The details</div>
       <div class="grid-2">
         <div class="field">
           <label for="${kind}-date">Date <span class="req">*</span></label>
           <input type="date" id="${kind}-date" name="date">
-          <small class="hint">Must fall inside the accounting period.</small>
+          <small class="hint">Must be inside your working year.</small>
         </div>
         <div class="field">
-          <label for="${kind}-desc">${adj ? 'Adjustment title' : 'Description'} <span class="req">*</span></label>
+          <label for="${kind}-desc">${adj ? 'Short title' : 'Short description'} <span class="req">*</span></label>
           <input type="text" id="${kind}-desc" name="desc" maxlength="80" autocomplete="off"
-            placeholder="${adj ? 'e.g. Supplies used up this month' : 'e.g. Paid office rent for October'}">
-          <small class="hint">${adj ? 'A short name for this adjustment.' : 'What happened? Keep it short and clear.'}</small>
+            placeholder="${adj ? 'e.g. Supplies used this month' : 'e.g. Paid office rent for October'}">
+          <small class="hint">${adj ? 'A name for this adjusting entry.' : 'Say what happened in a few words.'}</small>
         </div>
       </div>
+
+      <div class="step">The amount <small>Type the amount once and we copy it to the other side.</small></div>
+      <p class="rule"><b>Debit</b> = where the money goes · <b>Credit</b> = where it comes from. Both sides must add up to the same total.</p>
       <div class="lines">
         <div class="line-head"><span>Account</span><span>Debit</span><span>Credit</span><span></span></div>
         <div class="line-rows"></div>
       </div>
+      <div class="preview" data-preview hidden></div>
       <div class="line-actions">
-        <button type="button" class="btn ghost" data-act="add-line">+ Add another line</button>
+        <div class="left">
+          <button type="button" class="btn ghost tiny" data-act="add-line">+ Add another line</button>
+          <button type="button" class="btn ghost tiny" data-act="balance">Balance it for me</button>
+        </div>
         <div class="totals">
-          <span>Total debit: <strong data-tot="d">0.00</strong></span>
-          <span>Total credit: <strong data-tot="c">0.00</strong></span>
+          <span>Debit total: <strong data-tot="d">0.00</strong></span>
+          <span>Credit total: <strong data-tot="c">0.00</strong></span>
           <span class="badge" data-tot="status"></span>
         </div>
       </div>
+
       <div class="field">
-        <label for="${kind}-comment">${adj ? 'Comment — why is this adjustment needed?' : 'Comment (optional)'} ${adj ? '<span class="req">*</span>' : ''}</label>
+        <label for="${kind}-comment">${adj ? 'Why is this needed?' : 'Note (optional)'} ${adj ? '<span class="req">*</span>' : ''}</label>
         <textarea id="${kind}-comment" name="comment" rows="2" maxlength="300"
-          placeholder="${adj ? 'e.g. Physical count shows ₱500 of supplies were used.' : 'Add a note, receipt number, or reference if you like.'}"></textarea>
+          placeholder="${adj ? 'e.g. A count shows ₱500 of supplies were used.' : 'A receipt number or any reminder you like.'}"></textarea>
       </div>
+
+      <div class="record-row">
+        <input type="checkbox" id="${kind}-record" name="record" checked>
+        <label for="${kind}-record">Count it in my books right away
+          <small>Untick to save it as <b>Pending</b>. Pending entries wait on the side and are not added to your totals or reports until you press "Record now".</small></label>
+      </div>
+
       <ul class="form-errors" role="alert" hidden></ul>
       <div class="form-actions">
-        <button type="submit" class="btn primary">${KINDS[kind].save}</button>
-        <button type="button" class="btn ghost" data-act="clear">Clear form</button>
+        <button type="submit" class="btn primary" data-submit>${KINDS[kind].save}</button>
+        <button type="button" class="btn ghost" data-act="clear">Start over</button>
       </div>
     </form>`;
+  }
+
+  function renderTemplates() {
+    Object.keys(KINDS).forEach(kind => {
+      const form = getForm(kind); if (!form) return;
+      const have = TEMPLATES[kind].filter(t => accountByCode(t.dr) && accountByCode(t.cr));
+      $('[data-tpls]', form).innerHTML = have.map(t =>
+        `<button type="button" class="tpl${form.dataset.tpl === t.id ? ' on' : ''}" data-tpl="${t.id}">${esc(t.label)}</button>`).join('')
+        + `<button type="button" class="tpl other${form.dataset.tpl ? '' : ' on'}" data-tpl="">Something else</button>`;
+    });
+  }
+
+  function applyTemplate(form, tpl) {
+    resetForm(form, true);
+    form.desc.value = tpl.desc;
+    const rows = $$('.line-row', form);
+    rows[0].querySelector('[name=acct]').value = tpl.dr;
+    rows[1].querySelector('[name=acct]').value = tpl.cr;
+    if (tpl.why) form.comment.value = tpl.why;
+    form.dataset.tpl = tpl.id;
+    renderTemplates();
+    rows[0].querySelector('[name=debit]').focus();
+    updateTotals(form);
+  }
+
+  function balanceIt(form) {
+    const rows = $$('.line-row', form);
+    let d = 0, c = 0;
+    rows.forEach(r => { d += Math.max(0, parseAmt(r.querySelector('[name=debit]').value) || 0); c += Math.max(0, parseAmt(r.querySelector('[name=credit]').value) || 0); });
+    const diff = round2(d - c);
+    if (!d && !c) { toast('Type an amount on one line first.', true); return; }
+    if (!diff) { toast('Already balanced.'); return; }
+    let row = rows.find(r => !parseAmt(r.querySelector('[name=debit]').value) && !parseAmt(r.querySelector('[name=credit]').value));
+    if (!row) {
+      form.querySelector('.line-rows').insertAdjacentHTML('beforeend', lineHTML());
+      row = $$('.line-row', form).pop();
+    }
+    row.querySelector(diff > 0 ? '[name=credit]' : '[name=debit]').value = money(Math.abs(diff));
+    updateTotals(form);
+    const sel = row.querySelector('[name=acct]');
+    if (!sel.value) { sel.focus(); toast('Now choose which account this line is for.'); }
+  }
+
+  /* ----- edit mode: the same form is reused to change an existing entry ----- */
+  function setEditUI(form, entry) {
+    const kind = form.dataset.kind;
+    $('[data-edit-banner]', form).hidden = !entry;
+    if (entry) $('[data-edit-title]', form).textContent = `“${entry.desc}”`;
+    $('[data-tplwrap]', form).hidden = !!entry;
+    $('[data-act=clear]', form).hidden = !!entry;
+    $('[data-submit]', form).textContent = entry ? 'Save changes' : KINDS[kind].save;
+    form.classList.toggle('editing', !!entry);
+  }
+
+  function cancelEdits() {
+    $$('.entry-form').forEach(form => {
+      if (!form.dataset.editId) return;
+      delete form.dataset.editId;
+      resetForm(form); setEditUI(form, null); renderTemplates();
+    });
+  }
+
+  function beginEdit(id) {
+    const en = state.entries.find(x => x.id === id);
+    if (!en) return;
+    cancelEdits();
+    const form = getForm(en.kind);
+    showTab(KINDS[en.kind].tab);
+    resetForm(form);
+    form.dataset.editId = en.id;
+    form.date.value = en.date;
+    form.desc.value = en.desc;
+    form.comment.value = en.comment || '';
+    form.record.checked = isRec(en);
+    form.querySelector('.line-rows').innerHTML = en.lines.map(lineHTML).join('');
+    $$('.line-row', form).forEach((row, i) => {
+      const l = en.lines[i];
+      row.querySelector('[name=acct]').value = l.acct;
+      row.querySelector('[name=debit]').value = l.debit ? money(l.debit) : '';
+      row.querySelector('[name=credit]').value = l.credit ? money(l.credit) : '';
+    });
+    setEditUI(form, en);
+    updateTotals(form);
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    form.desc.focus();
   }
 
   function setupEntryForms() {
@@ -371,35 +834,53 @@
     });
 
     document.addEventListener('input', e => {
-      const el = e.target;
-      if (el.matches('.entry-form .amt')) {
-        // allow only digits, commas and one decimal point (max 2 decimals)
+      const el = e.target, form = el.closest('.entry-form');
+      if (!form) return;
+      if (el.matches('.amt')) {
+        // only digits, commas and one decimal point (max 2 decimals)
         let v = el.value.replace(/[^\d.,]/g, '');
         const parts = v.split('.');
         if (parts.length > 1) v = parts[0] + '.' + parts.slice(1).join('').slice(0, 2);
         el.value = v;
-        // a line can be either a debit or a credit, not both
+        const row = el.closest('.line-row');
+        // a line is either a debit or a credit, not both
         if (v) {
-          const other = el.name === 'debit' ? el.closest('.line-row').querySelector('[name=credit]') : el.closest('.line-row').querySelector('[name=debit]');
+          const other = row.querySelector(el.name === 'debit' ? '[name=credit]' : '[name=debit]');
           if (other.value) { other.value = ''; other.classList.add('flash'); setTimeout(() => other.classList.remove('flash'), 600); }
         }
+        // with an example chosen, copy the first debit to the second line's credit
+        const rows = $$('.line-row', form);
+        if (form.dataset.tpl) {
+          if (el === rows[0].querySelector('[name=debit]')) rows[1].querySelector('[name=credit]').value = v;
+          else if (el === rows[1].querySelector('[name=credit]')) { delete form.dataset.tpl; renderTemplates(); }
+        }
       }
-      if (el.closest('.entry-form')) {
-        el.classList.remove('invalid');
-        updateTotals(el.closest('.entry-form'));
-      }
+      el.classList.remove('invalid');
+      updateTotals(form);
     });
 
-    // Tidy up amounts when leaving a field (1500 -> 1,500.00)
+    // Tidy amounts when leaving a field (1500 -> 1,500.00)
     document.addEventListener('focusout', e => {
-      const el = e.target;
-      if (!el.matches('.entry-form .amt') || !el.value) return;
-      const n = parseAmt(el.value);
-      el.value = Number.isNaN(n) || n <= 0 ? '' : money(n);
-      updateTotals(el.closest('.entry-form'));
+      const form = e.target.closest && e.target.closest('.entry-form');
+      if (!form || !e.target.matches('.amt')) return;
+      $$('.amt', form).forEach(el => {
+        if (!el.value) return;
+        const n = parseAmt(el.value);
+        el.value = Number.isNaN(n) || n <= 0 ? '' : money(n);
+      });
+      updateTotals(form);
     });
+
+    document.addEventListener('change', e => { const f = e.target.closest('.entry-form'); if (f) updateTotals(f); });
 
     document.addEventListener('click', e => {
+      const tplBtn = e.target.closest('.entry-form .tpl');
+      if (tplBtn) {
+        const form = tplBtn.closest('.entry-form');
+        const tpl = TEMPLATES[form.dataset.kind].find(t => t.id === tplBtn.dataset.tpl);
+        if (tpl) applyTemplate(form, tpl); else { resetForm(form, true); renderTemplates(); }
+        return;
+      }
       const btn = e.target.closest('.entry-form [data-act]');
       if (!btn) return;
       const form = btn.closest('.entry-form');
@@ -411,8 +892,12 @@
         if ($$('.line-row', form).length <= 2) { toast('An entry needs at least two lines.', true); return; }
         btn.closest('.line-row').remove();
         updateTotals(form);
+      } else if (act === 'balance') {
+        balanceIt(form);
       } else if (act === 'clear') {
-        resetForm(form);
+        resetForm(form); renderTemplates();
+      } else if (act === 'cancel-edit') {
+        cancelEdits();
       }
     });
 
@@ -429,6 +914,7 @@
   function resetForm(form, keepDate) {
     const date = form.date.value;
     form.reset();
+    delete form.dataset.tpl;
     $$('.invalid', form).forEach(x => x.classList.remove('invalid'));
     form.querySelector('.line-rows').innerHTML = lineHTML() + lineHTML();
     const errs = form.querySelector('.form-errors'); errs.hidden = true; errs.innerHTML = '';
@@ -446,64 +932,75 @@
 
   function updateTotals(form) {
     let d = 0, c = 0;
+    const eff = [];
     $$('.line-row', form).forEach(r => {
+      const code = r.querySelector('[name=acct]').value;
       const dv = parseAmt(r.querySelector('[name=debit]').value);
       const cv = parseAmt(r.querySelector('[name=credit]').value);
       if (dv > 0) d += dv;
       if (cv > 0) c += cv;
+      const a = code && accountByCode(code);
+      if (a && ((dv > 0) !== (cv > 0))) {
+        const amt = dv > 0 ? dv : cv;
+        const natural = NORMAL[a.type] === 'Debit' ? dv > 0 : cv > 0;
+        const up = a.normal === NORMAL[a.type] ? natural : !natural;
+        eff.push(`<span class="${up ? 'up' : 'down'}">${esc(a.name)} goes ${up ? 'up ▲' : 'down ▼'} by ${CUR}${money(amt)}</span>`);
+      }
     });
     d = round2(d); c = round2(c);
     $('[data-tot=d]', form).textContent = money(d);
     $('[data-tot=c]', form).textContent = money(c);
     const s = $('[data-tot=status]', form);
-    if (!d && !c) { s.textContent = 'Enter amounts to begin'; s.style.color = 'var(--muted)'; }
-    else if (d === c) { s.textContent = '✓ Balanced'; s.style.color = 'var(--ok)'; }
-    else { s.textContent = `✕ Out of balance by ${money(Math.abs(d - c))}`; s.style.color = 'var(--bad)'; }
+    if (!d && !c) { s.textContent = 'Type an amount to begin'; s.style.color = 'var(--muted)'; }
+    else if (d === c) { s.textContent = '✓ Balanced'; s.style.color = 'var(--good)'; }
+    else { s.textContent = `✕ Off by ${money(Math.abs(d - c))}`; s.style.color = 'var(--bad)'; }
+    const pv = $('[data-preview]', form);
+    pv.hidden = !eff.length;
+    pv.innerHTML = eff.length ? '<b>In plain words:</b> ' + eff.join(' · ') : '';
   }
 
   async function submitEntry(form) {
     const kind = form.dataset.kind;
     const adj = kind === 'adjustment';
+    const editId = form.dataset.editId || null;
+    const prev = editId ? state.entries.find(x => x.id === editId) : null;
+    if (editId && !prev) { cancelEdits(); toast('That entry no longer exists, so nothing was changed.', true); return; }
     const errors = [];
     $$('.invalid', form).forEach(x => x.classList.remove('invalid'));
     const bad = (el, msg) => { if (el) el.classList.add('invalid'); errors.push({ el, msg }); };
 
-    // date
     const date = form.date.value;
     const p = period();
     if (!date) bad(form.date, 'Choose a date.');
-    else if (date < p.start || date > p.end) bad(form.date, `The date must be between ${fmtDate(p.start)} and ${fmtDate(p.end)} (your selected accounting period).`);
+    else if (date < p.start || date > p.end) bad(form.date, `The date must be between ${fmtDate(p.start)} and ${fmtDate(p.end)}. That is your working year.`);
 
-    // description & comment
     const desc = form.desc.value.trim().replace(/\s+/g, ' ');
     const comment = form.comment.value.trim();
-    if (desc.length < 3) bad(form.desc, adj ? 'Give the adjustment a title (at least 3 characters).' : 'Add a description (at least 3 characters).');
-    if (adj && comment.length < 5) bad(form.comment, 'Adjustments need a comment explaining why (at least 5 characters).');
+    if (desc.length < 3) bad(form.desc, adj ? 'Give it a short title (at least 3 letters).' : 'Say what happened (at least 3 letters).');
+    if (adj && comment.length < 5) bad(form.comment, 'Please write why this adjusting entry is needed (at least 5 letters).');
 
-    // lines
     const lines = [];
     $$('.line-row', form).forEach((row, i) => {
       const sel = row.querySelector('[name=acct]');
       const dEl = row.querySelector('[name=debit]');
       const cEl = row.querySelector('[name=credit]');
-      const hasAny = sel.value || dEl.value.trim() || cEl.value.trim();
-      if (!hasAny) return; // ignore blank lines
+      if (!(sel.value || dEl.value.trim() || cEl.value.trim())) return; // ignore blank lines
       const n = i + 1;
       const d = parseAmt(dEl.value), c = parseAmt(cEl.value);
       if (!sel.value) bad(sel, `Line ${n}: choose an account.`);
-      if (Number.isNaN(d) || Number.isNaN(c)) { bad(Number.isNaN(d) ? dEl : cEl, `Line ${n}: the amount is not a valid number.`); return; }
-      if (d > 0 && c > 0) bad(dEl, `Line ${n}: use either Debit or Credit, not both.`);
-      else if (d <= 0 && c <= 0) bad(dEl, `Line ${n}: enter an amount greater than zero.`);
-      else if (Math.max(d, c) > 999999999999) bad(dEl, `Line ${n}: the amount is too large.`);
+      if (Number.isNaN(d) || Number.isNaN(c)) { bad(Number.isNaN(d) ? dEl : cEl, `Line ${n}: that amount is not a number.`); return; }
+      if (d > 0 && c > 0) bad(dEl, `Line ${n}: use Debit or Credit, not both.`);
+      else if (d <= 0 && c <= 0) bad(dEl, `Line ${n}: type an amount bigger than zero.`);
+      else if (Math.max(d, c) > 999999999999) bad(dEl, `Line ${n}: that amount is too big.`);
       lines.push({ acct: sel.value, debit: round2(Math.max(d, 0)), credit: round2(Math.max(c, 0)) });
     });
 
-    if (lines.length < 2) bad(null, 'Enter at least two lines (for example, one debit and one credit).');
+    if (lines.length < 2) bad(null, 'Use at least two lines (for example one debit and one credit).');
     const totalD = round2(lines.reduce((s, l) => s + l.debit, 0));
     const totalC = round2(lines.reduce((s, l) => s + l.credit, 0));
     if (lines.length >= 2) {
-      if (totalD === 0 || totalC === 0) bad(null, 'An entry needs at least one debit and one credit.');
-      else if (totalD !== totalC) bad(null, `Debits (${money(totalD)}) and credits (${money(totalC)}) must be equal. Difference: ${money(Math.abs(totalD - totalC))}.`);
+      if (totalD === 0 || totalC === 0) bad(null, 'You need at least one debit and one credit.');
+      else if (totalD !== totalC) bad(null, `Debits (${money(totalD)}) and credits (${money(totalC)}) must be equal. They are off by ${money(Math.abs(totalD - totalC))}. Tip: press "Balance it for me".`);
     }
 
     const box = form.querySelector('.form-errors');
@@ -511,67 +1008,103 @@
       box.innerHTML = errors.map(x => `<li>${esc(x.msg)}</li>`).join('');
       box.hidden = false;
       const first = errors.find(x => x.el);
-      if (first) first.el.focus();
+      (first ? first.el : box).focus && (first ? first.el : box).focus();
       return;
     }
     box.hidden = true;
 
-    const entry = { id: uid(), kind, date, desc, comment, lines };
+    const status = form.record.checked ? 'recorded' : 'pending';
+    const noun = adj ? 'Adjusting entry' : 'Transaction';
+    if (prev) {
+      const entry = { ...prev, status, date, desc, comment, lines };
+      if (!(await guarded(form.querySelector('[type=submit]'), () => store.updateEntry(entry, prev)))) return;
+      state.entries[state.entries.indexOf(prev)] = entry;
+      save();
+      cancelEdits();
+      renderAll();
+      toast(`${noun} updated.`);
+      return;
+    }
+    const entry = { id: uid(), kind, status, date, desc, comment, lines };
     if (!(await guarded(form.querySelector('[type=submit]'), () => store.addEntry(entry)))) return;
     state.entries.push(entry);
     save();
-    resetForm(form, true);
+    resetForm(form, true); renderTemplates();
     renderAll();
-    toast(`${adj ? 'Adjustment' : 'Transaction'} saved. The trial balance has been updated.`);
+    toast(status === 'pending'
+      ? 'Saved as pending. Press "Record now" when you are ready to count it.'
+      : `${noun} recorded. Your totals are updated.`);
   }
 
-  /* ---------- Entry lists ---------- */
+  /* ---------- Entry lists (Transactions and Adjusting Entries pages) ---------- */
   function renderEntryList(kind) {
-    const cfg = KINDS[kind];
+    const cfgK = KINDS[kind];
     const all = state.entries.filter(e => e.kind === kind);
-    const inP = all.filter(e => inPeriod(e.date)).sort((a, b) => a.date.localeCompare(b.date));
+    const inP = all.map((e, i) => ({ e, i })).filter(x => inPeriod(x.e.date))
+      .sort((a, b) => b.e.date.localeCompare(a.e.date) || b.i - a.i).map(x => x.e);
     const outside = all.length - inP.length;
-    $(cfg.count).textContent = inP.length;
+    $(cfgK.count).textContent = inP.length;
 
     let html = inP.length ? inP.map(e => {
       const rows = [...e.lines].sort((a, b) => (b.debit > 0) - (a.debit > 0)).map(l => {
         const a = accountByCode(l.acct);
-        const nm = a ? `${esc(a.code)} – ${esc(a.name)}` : `${esc(l.acct)} (removed account)`;
+        const nm = a ? `${esc(a.code)} · ${esc(a.name)}` : `${esc(l.acct)} (removed account)`;
         return `<tr><td class="${l.credit > 0 ? 'indent' : ''}">${nm}</td><td class="num">${l.debit ? money(l.debit) : ''}</td><td class="num">${l.credit ? money(l.credit) : ''}</td></tr>`;
       }).join('');
       const total = money(e.lines.reduce((s, l) => s + l.debit, 0));
-      return `<div class="entry">
+      const rec = isRec(e);
+      return `<div class="entry${rec ? '' : ' pending'}">
         <div class="entry-top">
-          <div><div class="entry-title">${esc(e.desc)}</div><div class="entry-date">${fmtDate(e.date)} · Total ${total}</div></div>
-          <button class="link-danger" data-del-entry="${e.id}">Delete</button>
+          <div><div class="entry-title">${esc(e.desc)}</div>
+            <div class="entry-date"><span>${fmtDate(e.date)}</span><span>${CUR}${total}</span>
+              <span class="sbadge ${rec ? 'rec' : 'pen'}">${rec ? 'Recorded' : 'Pending'}</span></div></div>
+          <div class="entry-actions">
+            ${rec ? '' : `<button class="btn primary tiny" data-record-entry="${e.id}">Record now</button>`}
+            <button class="link-edit" data-edit-entry="${e.id}">Edit</button>
+            <button class="link-danger" data-del-entry="${e.id}">Delete</button>
+          </div>
         </div>
         <table><thead><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>${rows}</tbody></table>
-        ${e.comment ? `<div class="entry-comment"><strong>Comment:</strong> ${esc(e.comment)}</div>` : ''}
+        ${e.comment ? `<div class="entry-comment"><strong>${kind === 'adjustment' ? 'Why' : 'Note'}:</strong> ${esc(e.comment)}</div>` : ''}
       </div>`;
-    }).join('') : `<div class="empty">No ${cfg.noun}s in this period yet. Use the form above to add your first one.</div>`;
+    }).join('') : `<div class="empty">No ${cfgK.noun}s in this year yet. Use the form above to add your first one.</div>`;
 
-    if (outside) html += `<div class="outside-note">${outside} ${cfg.noun}${outside > 1 ? 's are' : ' is'} outside the selected period and hidden. Change the period to see ${outside > 1 ? 'them' : 'it'}.</div>`;
-    $(cfg.list).innerHTML = html;
+    if (outside) html += `<div class="outside-note">${outside} ${cfgK.noun}${outside > 1 ? 's are' : ' is'} in a different year and hidden. Change the year to see ${outside > 1 ? 'them' : 'it'}.</div>`;
+    $(cfgK.list).innerHTML = html;
   }
 
   function setupEntryLists() {
     document.addEventListener('click', async e => {
-      const btn = e.target.closest('[data-del-entry]');
-      if (!btn) return;
-      const entry = state.entries.find(x => x.id === btn.dataset.delEntry);
-      if (!entry || !confirm(`Delete "${entry.desc}"? This cannot be undone.`)) return;
-      if (!(await guarded(btn, () => store.removeEntry(entry.id)))) return;
-      state.entries = state.entries.filter(x => x.id !== entry.id);
-      save(); renderAll(); toast('Entry deleted.');
+      const ed = e.target.closest('[data-edit-entry]');
+      if (ed) { beginEdit(ed.dataset.editEntry); return; }
+      const del = e.target.closest('[data-del-entry]');
+      if (del) {
+        const entry = state.entries.find(x => x.id === del.dataset.delEntry);
+        if (!entry || !confirm(`Delete "${entry.desc}"? This cannot be undone.`)) return;
+        if (!(await guarded(del, () => store.removeEntry(entry.id)))) return;
+        $$('.entry-form').forEach(f => { if (f.dataset.editId === entry.id) cancelEdits(); });
+        state.entries = state.entries.filter(x => x.id !== entry.id);
+        save(); renderAll(); toast('Deleted.');
+        return;
+      }
+      const rec = e.target.closest('[data-record-entry]');
+      if (rec) {
+        const entry = state.entries.find(x => x.id === rec.dataset.recordEntry);
+        if (!entry) return;
+        if (!(await guarded(rec, () => store.setStatus(entry.id, 'recorded')))) return;
+        entry.status = 'recorded';
+        save(); renderAll(); toast('Recorded. It now counts in your totals and reports.');
+      }
     });
   }
 
   /* =========================================================
-     3. TRIAL BALANCE (calculates automatically on every change)
+     3. TRIAL BALANCE and ADJUSTED TRIAL BALANCE
+     (recorded entries only; they update by themselves)
      ========================================================= */
   function computeTrial() {
     const rows = new Map(state.accounts.map(a => [a.code, { a, ud: 0, uc: 0, ad: 0, ac: 0, used: false }]));
-    state.entries.filter(e => inPeriod(e.date)).forEach(e => {
+    state.entries.filter(e => inPeriod(e.date) && isRec(e)).forEach(e => {
       e.lines.forEach(l => {
         const r = rows.get(l.acct);
         if (!r) return;
@@ -580,60 +1113,336 @@
         else { r.ud += l.debit; r.uc += l.credit; }
       });
     });
-    return [...rows.values()].sort((a, b) => a.a.code.localeCompare(b.a.code, undefined, { numeric: true }));
+    return [...rows.values()].sort((a, b) => byCode(a.a, b.a));
   }
 
   const side = net => ({ d: net > 0 ? round2(net) : 0, c: net < 0 ? round2(-net) : 0 });
   const cell = n => (n ? money(n) : '');
+  // balance after adjustments, debit-positive
+  const adjNet = r => round2(r.ud + r.ad - r.uc - r.ac);
 
-  function renderTrial() {
-    const showAll = $('#tbAll').checked;
-    const data = computeTrial();
+  function trialSummary(showAll) {
     const t = { ud: 0, uc: 0, ad: 0, ac: 0, jd: 0, jc: 0 };
-    let html = '';
-    data.forEach(r => {
+    const rows = [];
+    computeTrial().forEach(r => {
       if (!showAll && !r.used) return;
       const u = side(round2(r.ud - r.uc));
-      const j = side(round2(r.ud + r.ad - r.uc - r.ac));
+      const j = side(adjNet(r));
       t.ud += u.d; t.uc += u.c; t.ad += r.ad; t.ac += r.ac; t.jd += j.d; t.jc += j.c;
-      html += `<tr>
+      rows.push({ r, u, j });
+    });
+    Object.keys(t).forEach(k => (t[k] = round2(t[k])));
+    return { rows, t, any: rows.some(x => x.r.used), balanced: t.jd === t.jc && t.ud === t.uc };
+  }
+
+  const pendingInPeriod = () => state.entries.filter(e => inPeriod(e.date) && !isRec(e)).length;
+
+  function renderTrial() {
+    const { rows, t, any } = trialSummary($('#tbAll').checked);
+    $('#tbBody').innerHTML = rows.length ? rows.map(({ r, u }) => `<tr>
+        <td>${esc(r.a.code)}</td><td>${esc(r.a.name)}</td>
+        <td class="num">${cell(u.d)}</td><td class="num">${cell(u.c)}</td></tr>`).join('')
+      : `<tr><td colspan="4" class="empty">Nothing to add up yet. Record a transaction and it shows up here by itself.</td></tr>`;
+    $('#tbFoot').innerHTML = rows.length ? `<tr><td colspan="2">TOTAL</td><td class="num">${money(t.ud)}</td><td class="num">${money(t.uc)}</td></tr>` : '';
+
+    const s = $('#tbStatus');
+    if (!any) { s.className = 'tb-status neutral'; s.textContent = 'No recorded activity in this year yet.'; }
+    else if (t.ud === t.uc) { s.className = 'tb-status ok'; s.textContent = `Balanced. Both sides add up to ${CUR}${money(t.ud)}.`; }
+    else { s.className = 'tb-status bad'; s.textContent = `Not balanced. Debits and credits differ by ${CUR}${money(Math.abs(t.ud - t.uc))}. Check your entries.`; }
+
+    const pend = pendingInPeriod();
+    const pn = $('#tbPending');
+    pn.hidden = !pend;
+    pn.textContent = pend ? `${pend} pending ${pend === 1 ? 'entry is' : 'entries are'} not counted yet. Record ${pend === 1 ? 'it' : 'them'} to include ${pend === 1 ? 'it' : 'them'}.` : '';
+  }
+
+  function renderAdjTrial() {
+    const { rows, t, any, balanced } = trialSummary($('#atbAll').checked);
+    $('#atbBody').innerHTML = rows.length ? rows.map(({ r, u, j }) => `<tr>
         <td>${esc(r.a.code)}</td><td>${esc(r.a.name)}</td>
         <td class="num">${cell(u.d)}</td><td class="num">${cell(u.c)}</td>
         <td class="num">${cell(round2(r.ad))}</td><td class="num">${cell(round2(r.ac))}</td>
-        <td class="num">${cell(j.d)}</td><td class="num">${cell(j.c)}</td>
-      </tr>`;
-    });
-    Object.keys(t).forEach(k => (t[k] = round2(t[k])));
-
-    $('#tbBody').innerHTML = html || `<tr><td colspan="8" class="empty">Nothing to show yet. Record a transaction and the trial balance will appear here automatically.</td></tr>`;
-    $('#tbFoot').innerHTML = html ? `<tr><td colspan="2">TOTAL</td>
+        <td class="num">${cell(j.d)}</td><td class="num">${cell(j.c)}</td></tr>`).join('')
+      : `<tr><td colspan="8" class="empty">Nothing to show yet.</td></tr>`;
+    $('#atbFoot').innerHTML = rows.length ? `<tr><td colspan="2">TOTAL</td>
       <td class="num">${money(t.ud)}</td><td class="num">${money(t.uc)}</td>
       <td class="num">${money(t.ad)}</td><td class="num">${money(t.ac)}</td>
       <td class="num">${money(t.jd)}</td><td class="num">${money(t.jc)}</td></tr>` : '';
 
-    const s = $('#tbStatus');
-    if (!html) { s.className = 'tb-status neutral'; s.textContent = 'No activity in this period yet.'; }
-    else if (t.jd === t.jc && t.ud === t.uc) { s.className = 'tb-status ok'; s.textContent = `✓ The trial balance is balanced (adjusted total: ${money(t.jd)}).`; }
-    else { s.className = 'tb-status bad'; s.textContent = `✕ Out of balance. Unadjusted difference: ${money(Math.abs(t.ud - t.uc))}; adjusted difference: ${money(Math.abs(t.jd - t.jc))}. Check your entries.`; }
+    const s = $('#atbStatus');
+    if (!any) { s.className = 'tb-status neutral'; s.textContent = 'No recorded activity in this year yet.'; }
+    else if (balanced) { s.className = 'tb-status ok'; s.textContent = `Balanced before and after adjustments. After adjustments both sides add up to ${CUR}${money(t.jd)}.`; }
+    else { s.className = 'tb-status bad'; s.textContent = `Not balanced. Before adjustments the difference is ${CUR}${money(Math.abs(t.ud - t.uc))}; after adjustments ${CUR}${money(Math.abs(t.jd - t.jc))}.`; }
 
-    // adjustment comments
-    const adjs = state.entries.filter(e => e.kind === 'adjustment' && inPeriod(e.date)).sort((a, b) => a.date.localeCompare(b.date));
-    $('#tbComments').innerHTML = adjs.length ? adjs.map(e => `<div class="comment-item">
-        <strong>${esc(e.desc)}</strong> <span class="muted">· ${fmtDate(e.date)} · ${money(e.lines.reduce((s, l) => s + l.debit, 0))}</span>
+    const adjs = state.entries.filter(e => e.kind === 'adjustment' && isRec(e) && inPeriod(e.date)).sort((a, b) => a.date.localeCompare(b.date));
+    $('#atbComments').innerHTML = adjs.length ? adjs.map(e => `<div class="comment-item">
+        <strong>${esc(e.desc)}</strong> <span class="muted">· ${fmtDate(e.date)} · ${CUR}${money(e.lines.reduce((s2, l) => s2 + l.debit, 0))}</span>
         <div>${esc(e.comment)}</div></div>`).join('')
-      : `<p class="muted">No adjustments in this period.</p>`;
+      : `<p class="muted">No adjusting entries recorded in this year.</p>`;
   }
 
   /* =========================================================
-     Sample data, reset, guide
+     JOURNAL ENTRIES (recorded entries in date order)
+     ========================================================= */
+  function renderJournal() {
+    const kind = $('#jrKind').value;
+    const list = state.entries.map((e, i) => ({ e, i }))
+      .filter(x => inPeriod(x.e.date) && isRec(x.e) && (!kind || x.e.kind === kind))
+      .sort((a, b) => a.e.date.localeCompare(b.e.date) || a.i - b.i).map(x => x.e);
+    let td = 0, tc = 0;
+    const body = list.map(e => {
+      const sorted = [...e.lines].sort((a, b) => (b.debit > 0) - (a.debit > 0));
+      const rows = sorted.map((l, i) => {
+        const a = accountByCode(l.acct);
+        td += l.debit; tc += l.credit;
+        return `<tr class="${i === 0 ? 'first' : ''}">
+          <td class="date">${i === 0 ? fmtDate(e.date) : ''}</td>
+          <td class="${l.credit > 0 ? 'indent' : ''}">${a ? esc(a.name) : esc(l.acct)}</td>
+          <td class="ref">${esc(l.acct)}</td>
+          <td class="num">${l.debit ? money(l.debit) : ''}</td><td class="num">${l.credit ? money(l.credit) : ''}</td>
+          <td class="actions no-print">${i === 0 ? `<button class="link-edit" data-edit-entry="${e.id}">Edit</button>` : ''}</td></tr>`;
+      }).join('');
+      const why = e.comment ? ` — ${esc(e.comment)}` : '';
+      return rows + `<tr class="expl"><td></td><td colspan="5">${e.kind === 'adjustment' ? 'Adjusting entry: ' : ''}${esc(e.desc)}${why}</td></tr>`;
+    }).join('');
+    const pend = pendingInPeriod();
+    $('#jrRoot').innerHTML = list.length
+      ? `<div class="table-wrap"><table class="stmt jr"><thead><tr><th>Date</th><th>Account and explanation</th><th>Ref</th><th class="num">Debit</th><th class="num">Credit</th><th class="no-print"></th></tr></thead>
+         <tbody>${body}</tbody>
+         <tfoot><tr><td colspan="3">TOTAL</td><td class="num">${money(round2(td))}</td><td class="num">${money(round2(tc))}</td><td class="no-print"></td></tr></tfoot></table></div>`
+      : `<div class="empty">No recorded entries to show for this year yet.</div>`;
+    if (pend) $('#jrRoot').insertAdjacentHTML('beforeend', `<p class="muted small">${pend} pending ${pend === 1 ? 'entry is' : 'entries are'} not shown. Record ${pend === 1 ? 'it' : 'them'} on the Transactions or Adjusting Entries page.</p>`);
+  }
+
+  /* =========================================================
+     FINANCIAL STATEMENTS (period activity, after adjustments)
+     Beginning balances are not carried over from earlier years.
+     ========================================================= */
+  function statementData() {
+    const rows = computeTrial().filter(r => r.used).map(r => ({ a: r.a, net: adjNet(r), r })).filter(x => x.net !== 0);
+    const of = type => rows.filter(x => x.a.type === type);
+    const revenue = of('Revenue').map(x => ({ a: x.a, amt: round2(-x.net) }));
+    const expenses = of('Expense').map(x => ({ a: x.a, amt: x.net }));
+    const totRev = round2(revenue.reduce((s, x) => s + x.amt, 0));
+    const totExp = round2(expenses.reduce((s, x) => s + x.amt, 0));
+    const equity = of('Equity').map(x => ({ a: x.a, net: x.net }));
+    return { rows, of, revenue, expenses, totRev, totExp, net: round2(totRev - totExp), equity };
+  }
+
+  const R = {
+    sec: t => `<tr class="sec"><td class="l" colspan="2">${esc(t)}</td></tr>`,
+    item: (t, n, cls = 'item') => `<tr class="${cls}"><td class="l">${esc(t)}</td><td class="n">${fmtCur(n)}</td></tr>`,
+    sub: (t, n) => `<tr class="sub"><td class="l">${esc(t)}</td><td class="n">${fmtCur(n)}</td></tr>`,
+    grand: (t, n) => `<tr class="grand"><td class="l">${esc(t)}</td><td class="n">${fmtCur(n)}</td></tr>`,
+    note: t => `<tr class="note"><td class="l" colspan="2">${esc(t)}</td></tr>`,
+    wrap: body => `<div class="table-wrap"><table class="stmt rep"><tbody>${body}</tbody></table></div>`,
+    empty: msg => `<div class="empty">${esc(msg)}</div>`,
+    check: (ok, text) => `<div class="rep-check ${ok ? 'ok' : 'bad'}">${esc(text)}</div>`
+  };
+  const NOTE_BEGIN = 'This report covers the selected year only. Balances from earlier years are not carried in.';
+
+  function renderIncome() {
+    const s = statementData();
+    if (!s.revenue.length && !s.expenses.length) { $('#incRoot').innerHTML = R.empty('Nothing to report yet. Record some revenue or expenses first.'); return; }
+    let h = R.sec('Revenue');
+    s.revenue.forEach(x => { h += R.item(x.a.name, x.amt); });
+    h += R.sub('Total revenue', s.totRev);
+    h += R.sec('Expenses');
+    s.expenses.forEach(x => { h += R.item(x.a.name, x.amt); });
+    h += R.sub('Total expenses', s.totExp);
+    h += R.grand(s.net >= 0 ? 'Net income' : 'Net loss', s.net);
+    $('#incRoot').innerHTML = R.wrap(h);
+  }
+
+  function equityParts(s) {
+    const inv = s.equity.filter(x => x.a.normal === 'Credit').map(x => ({ a: x.a, amt: round2(-x.net) }));
+    const draw = s.equity.filter(x => x.a.normal === 'Debit').map(x => ({ a: x.a, amt: x.net }));
+    const totInv = round2(inv.reduce((t, x) => t + x.amt, 0));
+    const totDraw = round2(draw.reduce((t, x) => t + x.amt, 0));
+    return { inv, draw, totInv, totDraw, ending: round2(totInv + s.net - totDraw) };
+  }
+
+  function renderEquity() {
+    const s = statementData(), q = equityParts(s);
+    if (!s.equity.length && !s.revenue.length && !s.expenses.length) { $('#eqRoot').innerHTML = R.empty('Nothing to report yet.'); return; }
+    let h = R.item('Owner’s equity, beginning of year', 0, 'sec');
+    h += R.sec('Add');
+    q.inv.forEach(x => { h += R.item(x.a.name, x.amt); });
+    h += R.item(s.net >= 0 ? 'Net income for the year' : 'Net loss for the year', s.net);
+    h += R.sub('Total additions', round2(q.totInv + s.net));
+    if (q.draw.length) {
+      h += R.sec('Less');
+      q.draw.forEach(x => { h += R.item(x.a.name, x.amt); });
+      h += R.sub('Total deductions', q.totDraw);
+    }
+    h += R.grand('Owner’s equity, end of year', q.ending);
+    h += R.note(NOTE_BEGIN);
+    $('#eqRoot').innerHTML = R.wrap(h);
+  }
+
+  function renderPosition() {
+    const s = statementData(), q = equityParts(s);
+    const assets = s.of('Asset').map(x => ({ a: x.a, amt: x.net }));
+    const liabs = s.of('Liability').map(x => ({ a: x.a, amt: round2(-x.net) }));
+    if (!s.rows.length) { $('#posRoot').innerHTML = R.empty('Nothing to report yet.'); return; }
+    const tA = round2(assets.reduce((t, x) => t + x.amt, 0));
+    const tL = round2(liabs.reduce((t, x) => t + x.amt, 0));
+    let h = R.sec('Assets');
+    assets.forEach(x => { h += R.item(x.a.normal === 'Credit' ? 'Less: ' + x.a.name : x.a.name, x.amt); });
+    h += R.grand('Total assets', tA);
+    h += R.sec('Liabilities');
+    liabs.forEach(x => { h += R.item(x.a.name, x.amt); });
+    h += R.sub('Total liabilities', tL);
+    h += R.sec('Owner’s equity');
+    h += R.item('Owner’s equity, end of year', q.ending);
+    h += R.grand('Total liabilities and owner’s equity', round2(tL + q.ending));
+    $('#posRoot').innerHTML = R.wrap(h) + (tA === round2(tL + q.ending)
+      ? R.check(true, 'Balanced: assets equal liabilities plus owner’s equity.')
+      : R.check(false, `Not balanced: assets are ${fmtCur(tA)} but liabilities plus equity are ${fmtCur(round2(tL + q.ending))}. Check your entries.`));
+  }
+
+  function renderCashFlow() {
+    const s = statementData(), q = equityParts(s);
+    if (!s.rows.length) { $('#cfRoot').innerHTML = R.empty('Nothing to report yet.'); return; }
+    const isCash = a => a.type === 'Asset' && /\bcash\b/i.test(a.name);
+    const isAccum = a => a.type === 'Asset' && /accumulated/i.test(a.name);
+    const isFixed = a => a.type === 'Asset' && !isAccum(a) && !isCash(a) &&
+      (/equipment|building|vehicle|land|furniture|machinery|property|computer|software|patent|investment|fixture|tools/i.test(a.name) || Number(a.code) >= 1500);
+    const isLoan = a => a.type === 'Liability' && /loan|note|mortgage|bond|borrow/i.test(a.name);
+    const change = (x, label) => ({ t: label, v: x });
+
+    const cashNet = round2(s.rows.filter(x => isCash(x.a)).reduce((t, x) => t + x.net, 0));
+    const op = [], inv = [], fin = [];
+    s.rows.forEach(({ a, net }) => {
+      if (isCash(a)) return;
+      if (isAccum(a)) { op.push(change(round2(-net), `Add back: ${a.name} (non-cash)`)); return; }
+      if (isFixed(a)) { inv.push(change(round2(-net), `${net > 0 ? 'Purchase of' : 'Sale of'} ${a.name}`)); return; }
+      if (a.type === 'Asset') { op.push(change(round2(-net), `${a.name}: ${net > 0 ? 'increase' : 'decrease'}`)); return; }
+      if (isLoan(a)) { fin.push(change(round2(-net), `${net < 0 ? 'Borrowed' : 'Repaid'}: ${a.name}`)); return; }
+      if (a.type === 'Liability') { op.push(change(round2(-net), `${a.name}: ${net < 0 ? 'increase' : 'decrease'}`)); return; }
+    });
+    s.equity.forEach(x => fin.push(change(round2(-x.net), x.a.normal === 'Debit' ? `${x.a.name} (cash taken out)` : `${x.a.name} (cash put in)`)));
+    const sum = arr => round2(arr.reduce((t, x) => t + x.v, 0));
+    const tOp = round2(s.net + sum(op)), tInv = sum(inv), tFin = sum(fin);
+    const total = round2(tOp + tInv + tFin);
+
+    let h = R.sec('Cash flows from operating activities');
+    h += R.item(s.net >= 0 ? 'Net income' : 'Net loss', s.net);
+    op.filter(x => x.v !== 0).forEach(x => { h += R.item(x.t, x.v); });
+    h += R.sub('Net cash from operating activities', tOp);
+    h += R.sec('Cash flows from investing activities');
+    inv.filter(x => x.v !== 0).forEach(x => { h += R.item(x.t, x.v); });
+    if (!inv.some(x => x.v !== 0)) h += R.item('No investing activity', 0);
+    h += R.sub('Net cash from investing activities', tInv);
+    h += R.sec('Cash flows from financing activities');
+    fin.filter(x => x.v !== 0).forEach(x => { h += R.item(x.t, x.v); });
+    if (!fin.some(x => x.v !== 0)) h += R.item('No financing activity', 0);
+    h += R.sub('Net cash from financing activities', tFin);
+    h += R.grand('Net change in cash', total);
+    h += R.item('Cash, beginning of year', 0);
+    h += R.grand('Cash, end of year', total);
+    h += R.note(NOTE_BEGIN + ' Prepared with the indirect method.');
+    $('#cfRoot').innerHTML = R.wrap(h) + (total === cashNet
+      ? R.check(true, `Matches your cash accounts: ${fmtCur(cashNet)}.`)
+      : R.check(false, `Does not match your cash accounts (${fmtCur(cashNet)}). Check that your cash account name includes the word “Cash”.`));
+  }
+
+  /* =========================================================
+     0. DASHBOARD (the overall picture, nothing more)
+     ========================================================= */
+  function dashData() {
+    const inP = state.entries.filter(e => inPeriod(e.date));
+    const rec = inP.filter(isRec).length;
+    const { t, any, balanced } = trialSummary(false);
+    const s = statementData();
+    return {
+      total: inP.length, rec, pen: inP.length - rec,
+      orig: inP.filter(e => e.kind === 'transaction').length,
+      adj: inP.filter(e => e.kind === 'adjustment').length,
+      tb: { any, balanced, diff: round2(Math.abs(t.jd - t.jc) + Math.abs(t.ud - t.uc)) },
+      revenue: s.totRev, expenses: s.totExp, net: s.net,
+      pendingKinds: new Set(inP.filter(e => !isRec(e)).map(e => e.kind))
+    };
+  }
+
+  function nextStep(d) {
+    if (!state.accounts.length) return ['Start by adding the accounts your business uses.', 'accounts', 'Open Chart of Accounts'];
+    if (!d.total) return ['Record your first transaction. It takes about 20 seconds.', 'transactions', 'Add a transaction'];
+    if (d.pen) return [`You have ${d.pen} pending ${d.pen === 1 ? 'entry' : 'entries'}. Record ${d.pen === 1 ? 'it' : 'them'} so ${d.pen === 1 ? 'it counts' : 'they count'}.`, d.pendingKinds.has('transaction') ? 'transactions' : 'adjustments', 'Review pending'];
+    if (!d.adj) return ['End of the period? Add adjusting entries such as supplies used or depreciation.', 'adjustments', 'Add an adjusting entry'];
+    if (!d.tb.balanced) return ['Your trial balance is not balanced. Let us find out why.', 'trial', 'Open Trial Balance'];
+    return ['Everything is recorded and balanced.', 'income', 'See the Income Statement'];
+  }
+
+  function donutSVG(rec, pen) {
+    const r = 70, C = 2 * Math.PI * r, total = rec + pen;
+    const seg = (len, off, color) => `<circle cx="95" cy="95" r="${r}" fill="none" stroke="${color}" stroke-width="24" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 95 95)"/>`;
+    let s = `<svg viewBox="0 0 190 190" aria-hidden="true"><circle cx="95" cy="95" r="${r}" fill="none" stroke="#E3DDD8" stroke-width="24"/>`;
+    if (total) {
+      const gap = rec && pen ? 3 : 0;
+      const recLen = Math.max(0, C * rec / total - gap), penLen = Math.max(0, C * pen / total - gap);
+      if (rec) s += seg(recLen, 0, '#892C46');
+      if (pen) s += seg(penLen, C * rec / total, '#B59E8D');
+    }
+    return s + '</svg>';
+  }
+
+  function renderDashboard() {
+    $('#dashPeriod').textContent = period().label;
+    const d = dashData();
+    const [text, goto, cta] = nextStep(d);
+    const profit = d.net >= 0;
+    const pct = d.total ? Math.round(d.rec / d.total * 100) : 0;
+    const tile = (label, value, hint, cls = '') => `<div class="tile"><div class="tile-label">${label}</div><div class="tile-value ${cls}">${value}</div><div class="tile-hint">${hint}</div></div>`;
+    const tbV = !d.tb.any ? 'Nothing yet' : d.tb.balanced ? 'Balanced' : 'Not balanced';
+    $('#dashRoot').innerHTML = `
+      <div class="dash-next"><span class="t">${esc(text)}</span><button class="btn primary tiny" data-goto="${goto}">${esc(cta)}</button></div>
+      <div class="dash-top">
+        <div class="hero-net${profit ? '' : ' loss'}">
+          <div class="hero-label">Net income</div>
+          <div class="hero-value">${fmtCur(d.net)}</div>
+          <div class="hero-sub"><span class="hero-chip">${profit ? 'Profit' : 'Loss'}</span>Revenue ${fmtCur(d.revenue)} − Expenses ${fmtCur(d.expenses)}</div>
+        </div>
+        <div class="tile-tb ${!d.tb.any ? '' : d.tb.balanced ? 'ok' : 'bad'}">
+          <div class="tile-label">Trial balance status</div>
+          <div class="v">${tbV}</div>
+          <div class="tile-hint">${d.tb.any ? (d.tb.balanced ? 'Debits equal credits' : 'Off by ' + CUR + money(d.tb.diff)) : 'Record something to see it'}</div>
+        </div>
+      </div>
+      <div class="tiles">
+        ${tile('Total transactions', d.total, 'Everything you entered')}
+        ${tile('Recorded', d.rec, 'Counted in your books', 'rec')}
+        ${tile('Pending', d.pen, 'Saved, not counted yet', 'pend')}
+        ${tile('Original journal entries', d.orig, 'Everyday money activity')}
+        ${tile('Adjusting entries', d.adj, 'End-of-period fix-ups')}
+      </div>
+      <div class="card donut-card">
+        <div class="donut" role="img" aria-label="${d.rec} recorded and ${d.pen} pending out of ${d.total} entries">
+          ${donutSVG(d.rec, d.pen)}
+          <div class="center-t"><b>${d.total ? pct + '%' : '—'}</b><span>${d.total ? 'recorded' : 'no entries'}</span></div>
+        </div>
+        <div>
+          <h3>Recorded vs. pending</h3>
+          <p class="muted">How many of your entries are already counted in your books.</p>
+          <div class="legend">
+            <div><i class="sw-rec"></i>Recorded: ${d.rec} (${pct}%)</div>
+            <div><i class="sw-pen"></i>Pending: ${d.pen} (${d.total ? 100 - pct : 0}%)</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  /* =========================================================
+     Sample data, reset, header buttons, guide
      ========================================================= */
   async function loadSample() {
-    if (state.entries.length && !confirm('This will replace your current accounts and entries with sample data. Continue?')) return;
+    if (state.entries.length && !confirm('This replaces your current accounts and entries with example data. Continue?')) return;
+    cancelEdits();
     const next = freshState();
     next.settings = state.settings;
     const p = period();
-    const T = (n, desc, lines, kind = 'transaction', comment = '') =>
-      next.entries.push({ id: uid(), kind, date: addDays(p.start, n), desc, comment, lines: lines.map(([acct, debit, credit]) => ({ acct, debit, credit })) });
+    const T = (n, desc, lines, kind = 'transaction', comment = '', status = 'recorded') =>
+      next.entries.push({ id: uid(), kind, status, date: addDays(p.start, n), desc, comment, lines: lines.map(([acct, debit, credit]) => ({ acct, debit, credit })) });
     T(1, 'Owner invested cash to start the business', [['1000', 50000, 0], ['3000', 0, 50000]]);
     T(3, 'Bought equipment for cash', [['1500', 12000, 0], ['1000', 0, 12000]]);
     T(5, 'Bought supplies on account', [['1200', 800, 0], ['2000', 0, 800]]);
@@ -651,453 +1460,41 @@
     T(110, 'Paid insurance in advance', [['1300', 2400, 0], ['1000', 0, 2400]]);
     T(120, 'Paid staff salaries', [['5000', 4500, 0], ['1000', 0, 4500]]);
     T(135, 'Earned service revenue (cash)', [['1000', 13500, 0], ['4000', 0, 13500]]);
-    T(140, 'Paid utilities', [['5200', 720, 0], ['1000', 0, 720]]);
+    T(140, 'Paid utilities', [['5200', 720, 0], ['1000', 0, 720]], 'transaction', 'Waiting for the receipt before counting it.', 'pending');
     T(150, 'Paid monthly rent', [['5100', 2000, 0], ['1000', 0, 2000]]);
-    T(150, 'Supplies used', [['5300', 500, 0], ['1200', 0, 500]], 'adjustment', 'Physical count shows 500 of supplies were used up during the period.');
-    T(150, 'Record depreciation on equipment', [['5500', 200, 0], ['1590', 0, 200]], 'adjustment', 'Equipment depreciates evenly over its useful life; this is the amount for the period.');
-    T(150, 'Insurance used up', [['5400', 400, 0], ['1300', 0, 400]], 'adjustment', 'Part of the prepaid insurance has expired and is now an expense.');
+    T(150, 'Supplies used', [['5300', 500, 0], ['1200', 0, 500]], 'adjustment', 'A count shows 500 of supplies were used up during the period.');
+    T(150, 'Record depreciation on equipment', [['5500', 200, 0], ['1590', 0, 200]], 'adjustment', 'Equipment loses value a little every period. This is that amount.');
+    T(150, 'Insurance used up', [['5400', 400, 0], ['1300', 0, 400]], 'adjustment', 'Part of the prepaid insurance has expired, so it is now an expense.');
     if (!(await guarded($('#btnSample'), () => store.replaceAll(next.accounts, next.entries)))) return;
     state = next;
-    save(); renderAll(); toast('Sample data loaded. Open the Trial Balance tab to see the result.');
+    save(); renderAll(); showTab('dashboard');
+    toast('Example data loaded. This is what a finished set of books looks like.');
   }
 
   function setupHeader() {
     $('#btnSample').addEventListener('click', loadSample);
     $('#btnReset').addEventListener('click', async () => {
-      if (!confirm('Delete ALL accounts, transactions and adjustments and start over?')) return;
+      if (!confirm('Delete ALL accounts, transactions and adjusting entries and start over?')) return;
+      cancelEdits();
       const fresh = freshState();
+      fresh.settings = state.settings;
       if (!(await guarded($('#btnReset'), () => store.replaceAll(fresh.accounts, [])))) return;
-      state = fresh; save(); renderAll(); toast('Everything was reset.');
+      state = fresh; save(); renderAll(); toast('Fresh start.');
     });
-    $('#btnPrint').addEventListener('click', () => window.print());
+    $$('[data-print]').forEach(b => b.addEventListener('click', () => window.print()));
     $('#tbAll').addEventListener('change', renderTrial);
+    $('#atbAll').addEventListener('change', renderAdjTrial);
+    $('#jrKind').addEventListener('change', renderJournal);
+    $('#dbStatus').addEventListener('click', () => openDbWizard());
+    $('#menuBtn').addEventListener('click', () => (document.body.classList.contains('nav-open') ? closeMenu() : openMenu()));
+    $('#scrim').addEventListener('click', closeMenu);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
 
     const guide = $('#guide');
     try { if (localStorage.getItem(GUIDE_KEY)) guide.hidden = true; } catch (e) { /* ignore */ }
     $('#guideClose').addEventListener('click', () => {
       guide.hidden = true;
       try { localStorage.setItem(GUIDE_KEY, '1'); } catch (e) { /* ignore */ }
-    });
-  }
-
-  /* =========================================================
-     5. DASHBOARD
-     Every figure is computed from the same entries as the Trial Balance,
-     so the two always agree. Charts are plain SVG (no chart library).
-     ========================================================= */
-  const CUR = '₱';
-  const DASH = { basis: 'adjusted', view: {}, defs: [] };
-  const f = n => +Number(n).toFixed(1);
-  const fmtCur = n => (n < 0 ? '−' : '') + CUR + money(Math.abs(n));
-  const pct = (a, b) => (b ? (a / b * 100).toLocaleString('en-US', { maximumFractionDigits: 1 }) + '%' : '—');
-  const PLURAL = { Asset: 'Assets', Liability: 'Liabilities', Equity: 'Equity', Revenue: 'Revenue', Expense: 'Expenses' };
-
-  function compactNum(v) {
-    const a = Math.abs(v), s = v < 0 ? '−' : '';
-    if (a >= 1e9) return s + +(a / 1e9).toFixed(1) + 'B';
-    if (a >= 1e6) return s + +(a / 1e6).toFixed(1) + 'M';
-    if (a >= 1e3) return s + +(a / 1e3).toFixed(1) + 'K';
-    return s + a;
-  }
-  const axisFmt = (v, compact) => (compact ? compactNum(v) : Math.round(v).toLocaleString('en-US'));
-
-  // Clean axis: round numbers that always include zero
-  function niceRange(min, max, n = 4) {
-    min = Math.min(0, min); max = Math.max(0, max);
-    if (max - min < 4) max = min + 4;
-    const raw = (max - min) / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), r = raw / mag;
-    const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * mag;
-    const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step, ticks = [];
-    for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.round(v * 100) / 100);
-    return { lo, hi, ticks };
-  }
-
-  // Bars: 4px rounded data-end, square at the baseline
-  function barTop(x, y, w, h, r) {
-    if (h <= 0) return '';
-    r = Math.min(r, w / 2, h);
-    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
-  }
-  function barRight(x, y, w, h, r) {
-    r = Math.min(r, h / 2, w);
-    return `M${x},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x}Z`;
-  }
-  const svgOpen = (w, h, label) => `<svg class="viz-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">`;
-
-  /* ---------- Numbers behind the dashboard ---------- */
-  function dashData() {
-    const adjusted = DASH.basis === 'adjusted';
-    const p = period();
-    const months = [];
-    let [y, m] = p.start.split('-').map(Number);
-    for (let i = 0; i < 12; i++) {
-      months.push({ key: `${y}-${pad(m)}`, short: MONTHS[m - 1].slice(0, 3), full: `${MONTHS[m - 1]} ${y}` });
-      if (++m > 12) { m = 1; y++; }
-    }
-    const rows = new Map(state.accounts.map(a => [a.code, { a, ud: 0, uc: 0, ad: 0, ac: 0, used: false, month: new Array(12).fill(0) }]));
-    const entries = state.entries.filter(e => inPeriod(e.date));
-    let lastIdx = -1;
-    entries.forEach(e => {
-      const mi = months.findIndex(x => x.key === e.date.slice(0, 7));
-      if (mi < 0) return;
-      if (mi > lastIdx) lastIdx = mi;
-      e.lines.forEach(l => {
-        const r = rows.get(l.acct);
-        if (!r) return;
-        r.used = true;
-        if (e.kind === 'adjustment') { r.ad += l.debit; r.ac += l.credit; } else { r.ud += l.debit; r.uc += l.credit; }
-        if (adjusted || e.kind !== 'adjustment') r.month[mi] += l.debit - l.credit;
-      });
-    });
-
-    // value = balance on the account's natural side (assets & expenses: debit; the rest: credit)
-    const sgn = t => (t === 'Asset' || t === 'Expense' ? 1 : -1);
-    const list = [...rows.values()].filter(r => r.used).map(r => {
-      const dr = round2(r.ud + (adjusted ? r.ad : 0)), cr = round2(r.uc + (adjusted ? r.ac : 0)), s = sgn(r.a.type);
-      return { ...r, dr, cr, value: round2(s * (dr - cr)), before: round2(s * (r.ud - r.uc)), adjEffect: round2(s * (r.ad - r.ac)), series: r.month.map(v => round2(s * v)) };
-    }).sort((a, b) => a.a.code.localeCompare(b.a.code, undefined, { numeric: true }));
-
-    const sum = t => round2(list.filter(r => r.a.type === t).reduce((s, r) => s + r.value, 0));
-    const tot = { Asset: sum('Asset'), Liability: sum('Liability'), Equity: sum('Equity'), Revenue: sum('Revenue'), Expense: sum('Expense') };
-    const net = round2(tot.Revenue - tot.Expense);
-    const equityTotal = round2(tot.Equity + net);
-    const monthly = t => months.map((_, i) => round2(list.filter(r => r.a.type === t).reduce((s, r) => s + r.series[i], 0)));
-    const rev = monthly('Revenue'), exp = monthly('Expense');
-    const cumulative = arr => { let c = 0; return arr.map(v => (c = round2(c + v))); };
-    const cashRow = list.find(r => r.a.type === 'Asset' && /^cash\b/i.test(r.a.name));
-    const items = t => list.filter(r => r.a.type === t && r.value > 0).map(r => ({ name: r.a.name, value: r.value })).sort((a, b) => b.value - a.value);
-
-    // Trial balance status (same rule as the Trial Balance tab)
-    let ud = 0, uc = 0, jd = 0, jc = 0;
-    list.forEach(r => {
-      const u = side(round2(r.ud - r.uc)), j = side(round2(r.ud + r.ad - r.uc - r.ac));
-      ud += u.d; uc += u.c; jd += j.d; jc += j.c;
-    });
-    const tb = { ud: round2(ud), uc: round2(uc), jd: round2(jd), jc: round2(jc) };
-    tb.balanced = tb.ud === tb.uc && tb.jd === tb.jc;
-
-    return {
-      adjusted, months, lastIdx, entries, list, tot, net, equityTotal, rev, exp,
-      netM: rev.map((v, i) => round2(v - exp[i])), cumNet: cumulative(rev.map((v, i) => v - exp[i])),
-      cash: cashRow, cashCum: cashRow ? cumulative(cashRow.series) : null,
-      revItems: items('Revenue'), expItems: items('Expense'), tb,
-      eqDiff: round2(tot.Asset - (tot.Liability + equityTotal)),
-      txCount: entries.filter(e => e.kind === 'transaction').length,
-      adjCount: entries.filter(e => e.kind === 'adjustment').length,
-      latest: entries.reduce((mx, e) => (e.date > mx ? e.date : mx), '')
-    };
-  }
-
-  /* ---------- Tooltip (one tooltip, built with textContent) ---------- */
-  function tipEl() {
-    let t = $('#vizTip');
-    if (!t) { t = document.createElement('div'); t.id = 'vizTip'; t.setAttribute('role', 'tooltip'); document.body.appendChild(t); }
-    return t;
-  }
-  function showTip(data, x, y) {
-    const t = tipEl();
-    t.textContent = '';
-    const h = document.createElement('div'); h.className = 'tip-title'; h.textContent = data.title; t.appendChild(h);
-    data.rows.forEach(r => {
-      const row = document.createElement('div'); row.className = 'tip-row';
-      const key = document.createElement('span'); key.className = 'tip-key';
-      if (r.color) key.style.background = r.color;
-      const val = document.createElement('strong'); val.textContent = r.value;
-      const nm = document.createElement('span'); nm.className = 'tip-name'; nm.textContent = r.name;
-      row.append(key, val, nm); t.appendChild(row);
-    });
-    t.classList.add('show');
-    const w = t.offsetWidth, hh = t.offsetHeight;
-    let left = x + 14, top = y - hh - 12;
-    if (left + w > window.innerWidth - 8) left = x - w - 14;
-    if (left < 8) left = 8;
-    if (top < 8) top = y + 18;
-    t.style.left = left + 'px'; t.style.top = top + 'px';
-  }
-  function hideTip() { const t = $('#vizTip'); if (t) t.classList.remove('show'); }
-
-  // Each .hit rect carries data-i; marks sharing data-b="i" light up together
-  function attachHover(body, tips) {
-    $$('.hit', body).forEach(el => {
-      const i = Number(el.dataset.i);
-      const mark = on => $$(`[data-b="${i}"]`, body).forEach(m => m.classList.toggle('is-on', on));
-      const show = (x, y) => { if (tips[i]) { showTip(tips[i], x, y); mark(true); } };
-      el.addEventListener('pointerenter', e => show(e.clientX, e.clientY));
-      el.addEventListener('pointermove', e => show(e.clientX, e.clientY));
-      el.addEventListener('pointerleave', () => { hideTip(); mark(false); });
-      el.addEventListener('focus', () => { const b = el.getBoundingClientRect(); show(b.left + b.width / 2, b.top + Math.min(40, b.height / 2)); });
-      el.addEventListener('blur', () => { hideTip(); mark(false); });
-    });
-  }
-
-  /* ---------- Chart definitions ---------- */
-  function monthlyDef(d) {
-    const { rev, exp } = d;
-    return {
-      id: 'monthly', wide: true, title: 'Revenue and expenses by month', sub: 'What the business earned and what it spent in each month',
-      legend: [{ cls: 's1', name: 'Revenue' }, { cls: 's2', name: 'Expenses' }],
-      table: {
-        head: ['Month', 'Revenue', 'Expenses', 'Net income'],
-        rows: d.months.map((m, i) => [m.full, fmtCur(rev[i]), fmtCur(exp[i]), fmtCur(round2(rev[i] - exp[i]))])
-          .concat([['Total', fmtCur(d.tot.Revenue), fmtCur(d.tot.Expense), fmtCur(d.net)]])
-      },
-      build(w) {
-        const H = 300, L = 54, R = 10, T = 26, B = 30, pw = w - L - R, ph = H - T - B;
-        const sc = niceRange(0, Math.max(0, ...rev, ...exp)), compact = sc.hi >= 10000;
-        const y = v => f(T + ph - (v - sc.lo) / (sc.hi - sc.lo) * ph);
-        const band = pw / 12, bw = Math.max(4, Math.min(24, (band - 8) / 2 - 1)), gw = bw * 2 + 2;
-        let s = svgOpen(w, H, 'Revenue and expenses by month');
-        sc.ticks.forEach(t => {
-          s += `<line class="grid" x1="${L}" x2="${w - R}" y1="${y(t)}" y2="${y(t)}"/>`;
-          s += `<text class="axis" x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${axisFmt(t, compact)}</text>`;
-        });
-        s += `<line class="base" x1="${L}" x2="${w - R}" y1="${y(0)}" y2="${y(0)}"/>`;
-        let peak = null;
-        d.months.forEach((m, i) => {
-          const gx = L + i * band + (band - gw) / 2;
-          [[rev[i], 'b1', gx], [exp[i], 'b2', gx + bw + 2]].forEach(([v, cls, bx]) => {
-            if (v <= 0) return;
-            s += `<path class="bar ${cls}" data-b="${i}" d="${barTop(f(bx), y(v), bw, f(y(0) - y(v)), 4)}"/>`;
-            if (!peak || v > peak.v) peak = { v, x: bx + bw / 2, yy: y(v) };
-          });
-          if (band >= 34 || i % 2 === 0) s += `<text class="axis" x="${f(L + (i + .5) * band)}" y="${H - 9}" text-anchor="middle">${m.short}</text>`;
-        });
-        if (peak) {
-          const px = Math.min(Math.max(peak.x, L + 34), w - R - 34);
-          s += `<text class="vlabel" x="${f(px)}" y="${f(peak.yy - 7)}" text-anchor="middle">${CUR}${money(peak.v)}</text>`;
-        }
-        const tips = d.months.map((m, i) => ({
-          title: m.full,
-          rows: [{ color: 'var(--viz-1)', name: 'Revenue', value: fmtCur(rev[i]) }, { color: 'var(--viz-2)', name: 'Expenses', value: fmtCur(exp[i]) },
-            { name: 'Net income', value: fmtCur(round2(rev[i] - exp[i])) }]
-        }));
-        d.months.forEach((m, i) => {
-          s += `<rect class="hit" data-i="${i}" tabindex="0" x="${f(L + i * band)}" y="${T}" width="${f(band)}" height="${ph}" aria-label="${esc(m.full)}: revenue ${fmtCur(rev[i])}, expenses ${fmtCur(exp[i])}"/>`;
-        });
-        return { svg: s + '</svg>', tips };
-      }
-    };
-  }
-
-  function lineDef(d, id, title, sub, name, series) {
-    return {
-      id, wide: false, title, sub, legend: null,
-      table: {
-        head: ['Month', name, 'Change in month'],
-        rows: d.months.map((m, i) => (i > d.lastIdx ? [m.full, '—', '—'] : [m.full, fmtCur(series[i]), fmtCur(round2(series[i] - (i ? series[i - 1] : 0)))]))
-      },
-      build(w) {
-        const H = 260, L = 54, R = 14, T = 28, B = 30, pw = w - L - R, ph = H - T - B, n = d.lastIdx + 1;
-        const vals = series.slice(0, n);
-        const sc = niceRange(Math.min(0, ...vals), Math.max(0, ...vals));
-        const compact = Math.max(Math.abs(sc.lo), Math.abs(sc.hi)) >= 10000;
-        const y = v => f(T + ph - (v - sc.lo) / (sc.hi - sc.lo) * ph);
-        const band = pw / 12, x = i => f(L + (i + .5) * band);
-        let s = svgOpen(w, H, `${title}, ${period().label}`);
-        sc.ticks.forEach(t => {
-          s += `<line class="grid" x1="${L}" x2="${w - R}" y1="${y(t)}" y2="${y(t)}"/>`;
-          s += `<text class="axis" x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${axisFmt(t, compact)}</text>`;
-        });
-        s += `<line class="base" x1="${L}" x2="${w - R}" y1="${y(0)}" y2="${y(0)}"/>`;
-        d.months.forEach((m, i) => { if (band >= 34 || i % 2 === 0) s += `<text class="axis" x="${x(i)}" y="${H - 9}" text-anchor="middle">${m.short}</text>`; });
-        if (n > 1) {
-          const pts = vals.map((v, i) => `${x(i)},${y(v)}`);
-          s += `<path d="M${x(0)},${y(0)} L${pts.join(' L')} L${x(n - 1)},${y(0)} Z" fill="var(--viz-3)" opacity=".10"/>`;
-          s += `<polyline class="line" points="${pts.join(' ')}"/>`;
-        }
-        vals.forEach((v, i) => {
-          s += `<line class="xh" data-b="${i}" x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${T + ph}"/>`;
-          s += `<circle class="hdot" data-b="${i}" cx="${x(i)}" cy="${y(v)}" r="4"/>`;
-        });
-        const last = vals[n - 1];
-        s += `<circle class="enddot" cx="${x(n - 1)}" cy="${y(last)}" r="4"/>`;
-        s += `<text class="vlabel" x="${x(n - 1)}" y="${f(y(last) - 11)}" text-anchor="${n > 1 ? 'end' : 'middle'}">${fmtCur(last)}</text>`;
-        const tips = vals.map((v, i) => ({
-          title: d.months[i].full,
-          rows: [{ color: 'var(--viz-3)', name: name, value: fmtCur(v) }, { name: 'Change this month', value: fmtCur(round2(v - (i ? vals[i - 1] : 0))) }]
-        }));
-        vals.forEach((v, i) => {
-          s += `<rect class="hit" data-i="${i}" tabindex="0" x="${f(L + i * band)}" y="${T}" width="${f(band)}" height="${ph}" aria-label="${esc(d.months[i].full)}: ${esc(name)} ${fmtCur(v)}"/>`;
-        });
-        return { svg: s + '</svg>', tips };
-      }
-    };
-  }
-
-  function foldTop(items, n) {
-    if (items.length <= n) return items;
-    const rest = items.slice(n - 1);
-    return items.slice(0, n - 1).concat([{ name: `Other (${rest.length} accounts)`, value: round2(rest.reduce((s, i) => s + i.value, 0)) }]);
-  }
-
-  function rankedDef(id, title, sub, all, color, noun) {
-    const items = foldTop(all, 8), total = round2(all.reduce((s, i) => s + i.value, 0));
-    return {
-      id, wide: false, title, sub, legend: null,
-      table: { head: ['Account', 'Amount', 'Share'], rows: all.map(i => [i.name, fmtCur(i.value), pct(i.value, total)]).concat(all.length ? [['Total', fmtCur(total), '100%']] : []) },
-      build(w) {
-        if (!items.length) return { svg: `<p class="viz-note">No ${noun} recorded in this period yet.</p>`, tips: [] };
-        if (items.length === 1) return { svg: `<p class="viz-note">All ${noun} comes from one account: <strong>${esc(items[0].name)}</strong> (${fmtCur(items[0].value)}). A comparison needs at least two accounts.</p>`, tips: [] };
-        const rowH = 34, T = 4, H = items.length * rowH + T * 2;
-        const labelW = Math.min(180, Math.max(90, Math.max(...items.map(i => Math.min(i.name.length, 26))) * 6.6));
-        const x0 = labelW + 10, maxW = Math.max(40, w - x0 - 100), mx = Math.max(...items.map(i => i.value));
-        let s = svgOpen(w, H, title);
-        items.forEach((it, i) => {
-          const cy = T + i * rowH + rowH / 2, bw = Math.max(2, it.value / mx * maxW);
-          const nm = it.name.length > 26 ? it.name.slice(0, 25) + '…' : it.name;
-          s += `<text class="catlabel" x="${f(labelW)}" y="${f(cy + 4)}" text-anchor="end">${esc(nm)}</text>`;
-          s += `<path class="bar" data-b="${i}" style="fill:${color}" d="${barRight(f(x0), f(cy - 9), f(bw), 18, 4)}"/>`;
-          s += `<text class="vlabel" x="${f(x0 + bw + 8)}" y="${f(cy + 4)}">${fmtCur(it.value)}</text>`;
-          s += `<rect class="hit" data-i="${i}" tabindex="0" x="0" y="${T + i * rowH}" width="${w}" height="${rowH}" aria-label="${esc(it.name)}: ${fmtCur(it.value)}"/>`;
-        });
-        const tips = items.map(it => ({ title: it.name, rows: [{ color, name: 'Amount', value: fmtCur(it.value) }, { name: 'Share of total', value: pct(it.value, total) }] }));
-        return { svg: s + '</svg>', tips };
-      }
-    };
-  }
-
-  function chartDefs(d) {
-    const defs = [monthlyDef(d)];
-    if (d.cash) defs.push(lineDef(d, 'cash', 'Cash balance by month', 'Running balance of your cash account at the end of each month', 'Cash balance', d.cashCum));
-    defs.push(lineDef(d, 'cum', 'Cumulative net income', 'Profit (or loss) built up month by month', 'Cumulative net income', d.cumNet));
-    defs.push(rankedDef('revenue', 'Revenue by account', 'Where the money comes from', d.revItems, 'var(--viz-1)', 'revenue'));
-    defs.push(rankedDef('expenses', 'Expenses by account', 'Where the money goes', d.expItems, 'var(--viz-2)', 'expenses'));
-    return defs;
-  }
-
-  /* ---------- Page pieces ---------- */
-  function spark(vals, upTo, color) {
-    const v = vals.slice(0, upTo + 1), n = v.length;
-    if (n < 2) return '';
-    const w = 84, h = 26, pd = 3, mn = Math.min(...v), mx = Math.max(...v), span = mx - mn || 1;
-    const pts = v.map((val, i) => [f(pd + i * (w - 2 * pd) / (n - 1)), f(h - pd - (val - mn) / span * (h - 2 * pd))]);
-    const l = pts[n - 1];
-    return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="var(--viz-muted)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${l[0]}" cy="${l[1]}" r="4" fill="${color}" stroke="var(--card)" stroke-width="2"/></svg>`;
-  }
-  const tile = (label, value, sub, extra = '') => `<div class="tile"><div class="tile-label">${label}</div><div class="tile-value">${value}</div>${sub ? `<div class="tile-sub">${sub}</div>` : ''}${extra}</div>`;
-  const status = (ok, good, bad) => `<span class="status ${ok ? 'ok' : 'bad'}">${ok ? '✓ ' + good : '✕ ' + bad}</span>`;
-
-  function overviewHTML(d) {
-    const { tot, net } = d, profit = net >= 0;
-    const basis = d.adjusted ? 'after adjustments' : 'before adjustments';
-    let h = `<section class="card hero">
-      <div>
-        <div class="tile-label">Net income · ${basis}</div>
-        <div class="hero-value">${fmtCur(net)}</div>
-        <div class="hero-sub"><span class="status ${profit ? 'ok' : 'bad'}">${profit ? '▲ Profit' : '▼ Loss'}</span>
-          Net margin ${pct(net, tot.Revenue)} · Revenue ${fmtCur(tot.Revenue)} − Expenses ${fmtCur(tot.Expense)}</div>
-      </div>
-      <div class="hero-eq">
-        <div class="tile-label">Accounting equation</div>
-        <div class="eq"><span>Assets <b>${fmtCur(tot.Asset)}</b></span><span class="op">=</span><span>Liabilities <b>${fmtCur(tot.Liability)}</b></span><span class="op">+</span><span>Equity <b>${fmtCur(d.equityTotal)}</b></span></div>
-        <div>${status(d.eqDiff === 0, 'Balanced', 'Off by ' + fmtCur(Math.abs(d.eqDiff)))}</div>
-      </div></section>`;
-    h += '<div class="tiles">';
-    h += tile('Total revenue', fmtCur(tot.Revenue), 'Earned this period', spark(d.rev, d.lastIdx, 'var(--viz-1)'));
-    h += tile('Total expenses', fmtCur(tot.Expense), 'Spent this period', spark(d.exp, d.lastIdx, 'var(--viz-2)'));
-    if (d.cash) h += tile('Cash on hand', fmtCur(d.cash.value), esc(d.cash.a.name), spark(d.cashCum, d.lastIdx, 'var(--viz-3)'));
-    h += tile('Total assets', fmtCur(tot.Asset), 'What the business owns');
-    h += tile('Total liabilities', fmtCur(tot.Liability), 'What the business owes');
-    h += tile('Equity', fmtCur(d.equityTotal), `Owner's equity ${fmtCur(tot.Equity)} + net income ${fmtCur(net)}`);
-    h += tile('Trial balance', status(d.tb.balanced, 'Balanced', 'Out of balance'), `Debits ${fmtCur(d.tb.jd)} · Credits ${fmtCur(d.tb.jc)} (adjusted)`);
-    h += tile('Entries', `${d.entries.length}`, `${d.txCount} transaction${d.txCount === 1 ? '' : 's'} · ${d.adjCount} adjustment${d.adjCount === 1 ? '' : 's'}`);
-    h += tile('Accounts in use', `${d.list.length} <span class="of">of ${state.accounts.length}</span>`, d.latest ? `Latest entry ${fmtDate(d.latest)}` : '');
-    return h + '</div>';
-  }
-
-  const cardHTML = def => `<section class="card viz-card${def.wide ? ' wide' : ''}">
-    <div class="viz-head"><div><h3>${esc(def.title)}</h3><p class="muted">${esc(def.sub)}</p></div>
-      <button type="button" class="btn ghost tiny" data-viewtoggle="${def.id}">${DASH.view[def.id] === 'table' ? 'Show chart' : 'Show table'}</button></div>
-    ${def.legend ? `<div class="viz-legend">${def.legend.map(l => `<span class="lg"><i class="sw ${l.cls}"></i>${esc(l.name)}</span>`).join('')}</div>` : ''}
-    <div class="viz-body" id="viz-${def.id}"></div></section>`;
-
-  const tableHTML = (head, rows) => `<div class="table-wrap"><table class="mini"><thead><tr>${head.map((x, i) => `<th class="${i ? 'num' : ''}">${esc(x)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? 'num' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-
-  function tablesHTML(d) {
-    // 1. Financial summary by account type
-    let s = `<table><thead><tr><th>Code</th><th>Account</th><th class="num">Debits</th><th class="num">Credits</th><th class="num">Balance</th></tr></thead><tbody>`;
-    ['Asset', 'Liability', 'Equity', 'Revenue', 'Expense'].forEach(t => {
-      const rs = d.list.filter(r => r.a.type === t);
-      if (!rs.length) return;
-      s += `<tr class="grp"><td colspan="5"><span class="pill ${t}">${PLURAL[t]}</span></td></tr>`;
-      rs.forEach(r => {
-        s += `<tr><td>${esc(r.a.code)}</td><td>${esc(r.a.name)}${r.a.normal !== NORMAL[t] ? ' <span class="muted">(contra)</span>' : ''}</td><td class="num">${cell(r.dr)}</td><td class="num">${cell(r.cr)}</td><td class="num">${money(r.value)}</td></tr>`;
-      });
-      s += `<tr class="sub"><td colspan="4">Total ${PLURAL[t].toLowerCase()}</td><td class="num">${money(d.tot[t])}</td></tr>`;
-    });
-    [['Net income (revenue − expenses)', d.net], ['Total equity including net income', d.equityTotal],
-      ['Total liabilities + equity', round2(d.tot.Liability + d.equityTotal)], ['Total assets', d.tot.Asset]]
-      .forEach(([k, v]) => { s += `<tr class="sum"><td colspan="4">${k}</td><td class="num">${money(v)}</td></tr>`; });
-    s += '</tbody></table>';
-    const idle = state.accounts.length - d.list.length;
-    const summary = `<section class="card"><div class="viz-head"><div><h3>Financial summary</h3><p class="muted">Every account with activity, grouped by type. Balances are shown on each account's normal side${d.adjusted ? ', after adjustments' : ', before adjustments'}.</p></div></div>
-      <div class="table-wrap">${s}</div>${idle ? `<p class="muted small">${idle} other account${idle > 1 ? 's have' : ' has'} no activity in this period.</p>` : ''}</section>`;
-
-    // 2. What the adjustments changed
-    const adj = d.list.filter(r => r.ad || r.ac);
-    const adjBody = adj.length
-      ? tableHTML(['Account', 'Before adjustments', 'Adjustment', 'After adjustments'],
-        adj.map(r => [`${r.a.code} – ${r.a.name}`, money(r.before), (r.adjEffect > 0 ? '+' : '') + money(r.adjEffect), money(round2(r.before + r.adjEffect))]))
-      : '<p class="muted">No adjustments recorded in this period.</p>';
-    const adjCard = `<section class="card"><div class="viz-head"><div><h3>What the adjustments changed</h3><p class="muted">Balance of each adjusted account before and after the adjusting entries.</p></div></div>${adjBody}</section>`;
-
-    // 3. Latest entries
-    const recent = d.entries.map((e, i) => ({ e, i })).sort((a, b) => b.e.date.localeCompare(a.e.date) || b.i - a.i).slice(0, 10);
-    let r = `<table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th class="num">Amount</th><th>Comment</th></tr></thead><tbody>`;
-    recent.forEach(({ e }) => {
-      r += `<tr><td>${fmtDate(e.date)}</td><td><span class="kind ${e.kind}">${e.kind === 'adjustment' ? 'Adjustment' : 'Transaction'}</span></td><td>${esc(e.desc)}</td><td class="num">${money(e.lines.reduce((s2, l) => s2 + l.debit, 0))}</td><td class="muted">${esc(e.comment || '')}</td></tr>`;
-    });
-    r += '</tbody></table>';
-    const recentCard = `<section class="card"><div class="viz-head"><div><h3>Latest entries</h3><p class="muted">Showing ${recent.length} of ${d.entries.length} in this period, newest first.</p></div></div><div class="table-wrap">${r}</div></section>`;
-    return summary + adjCard + recentCard;
-  }
-
-  /* ---------- Drawing ---------- */
-  function drawChart(def) {
-    const body = $('#viz-' + def.id);
-    if (!body) return;
-    hideTip();
-    if (DASH.view[def.id] === 'table') { body.innerHTML = tableHTML(def.table.head, def.table.rows); return; }
-    const out = def.build(Math.max(300, Math.floor(body.clientWidth)));
-    body.innerHTML = out.svg;
-    attachHover(body, out.tips);
-  }
-  const drawAll = () => DASH.defs.forEach(drawChart);
-
-  function renderDashboard() {
-    const root = $('#dashRoot');
-    if (!root) return;
-    hideTip();
-    $('#dashPeriod').textContent = '📅 ' + period().label;
-    const d = dashData();
-    if (!d.entries.length) {
-      const other = state.entries.length;
-      DASH.defs = [];
-      root.innerHTML = `<div class="card empty-dash"><h3>Nothing to chart yet</h3><p class="muted">${other
-        ? `You have ${other} entr${other > 1 ? 'ies' : 'y'}, but none fall inside the selected accounting period. Change the period at the top of the page.`
-        : 'Record a few transactions, or press <strong>Load sample data</strong> at the top of the page to see a full example.'}</p></div>`;
-      return;
-    }
-    DASH.defs = chartDefs(d);
-    root.innerHTML = overviewHTML(d) + `<div class="chart-grid">${DASH.defs.map(cardHTML).join('')}</div>` + tablesHTML(d);
-    drawAll();
-  }
-
-  function setupDashboard() {
-    $('#dashBasis').addEventListener('change', e => { DASH.basis = e.target.value; renderDashboard(); });
-    document.addEventListener('click', e => {
-      const b = e.target.closest('[data-viewtoggle]');
-      if (!b) return;
-      const id = b.dataset.viewtoggle, def = DASH.defs.find(x => x.id === id);
-      if (!def) return;
-      DASH.view[id] = DASH.view[id] === 'table' ? 'chart' : 'table';
-      b.textContent = DASH.view[id] === 'table' ? 'Show chart' : 'Show table';
-      drawChart(def);
-    });
-    let timer;
-    window.addEventListener('resize', () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { if ($('#tab-dashboard').classList.contains('active')) drawAll(); }, 150);
     });
   }
 
@@ -1112,13 +1509,21 @@
 
   function renderAll() {
     renderPeriodBar();
+    fillDocHeads();
     $$('.entry-form').forEach(f => setFormDate(f));
     refreshAccountSelects();
+    renderTemplates();
     renderAccounts();
     renderEntryList('transaction');
     renderEntryList('adjustment');
+    renderJournal();
     renderTrial();
-    if ($('#tab-dashboard').classList.contains('active')) renderDashboard();
+    renderAdjTrial();
+    renderIncome();
+    renderEquity();
+    renderPosition();
+    renderCashFlow();
+    renderDashboard();
     $$('.entry-form').forEach(updateTotals);
   }
 
@@ -1130,24 +1535,33 @@
     setupEntryForms();
     setupEntryLists();
     setupHeader();
-    setupDashboard();
-    $('#accountForm').normal.value = NORMAL[$('#accountForm').type.value];
 
     if (useDB) {
       setDbStatus('loading');
       try {
-        const data = await store.load();
+        let data = await store.load();
+        if (!data.accounts.length && !data.entries.length) {
+          // Brand-new database with no starter accounts: add the common ones so the app is usable straight away
+          await store.replaceAll(defaultAccounts(), []);
+          data = await store.load();
+          toast('We added the starter accounts to your new database.');
+        }
         state.accounts = data.accounts;
         state.entries = data.entries;
         setDbStatus('ok');
       } catch (err) {
         state.accounts = []; state.entries = [];
-        setDbStatus('error', (err && err.message) || String(err));
-        fail(err);
+        const why = explainErr(err);
+        setDbStatus('error', why.msg);
+        renderAll();
+        openDbWizard(why.msg);
+        return;
       }
     } else {
       setDbStatus('local');
+      if (cfg && !hasSdk) toast("The online database helper didn't load. Check your internet connection, then refresh.", true);
     }
+    $('#accountForm').normal.value = NORMAL[$('#accountForm').type.value];
     renderAll();
   });
 })();

@@ -1,2 +1,4 @@
-window.SUPABASE_URL = 'https://wfbnxrhwlqyfuuesutba.supabase.co/rest/v1/';
-window.SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndmYm54cmh3bHF5ZnV1ZXN1dGJhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQwMzg2OTAsImV4cCI6MjEwOTYxNDY5MH0.IiG54pz4IeoSilaq8lQ4xsWypJUyhc06zAjVBwvgntM';
+// Paste your own values from Supabase > Project Settings > API
+// (use the Project URL and the "anon" / "publishable" public key, never the secret/service_role key).
+window.SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
+window.SUPABASE_ANON_KEY = 'YOUR-ANON-OR-PUBLISHABLE-KEY';
