@@ -1395,39 +1395,51 @@
     const pct = d.total ? Math.round(d.rec / d.total * 100) : 0;
     const tile = (label, value, hint, cls = '') => `<div class="tile"><div class="tile-label">${label}</div><div class="tile-value ${cls}">${value}</div><div class="tile-hint">${hint}</div></div>`;
     const tbV = !d.tb.any ? 'Nothing yet' : d.tb.balanced ? 'Balanced' : 'Not balanced';
+    const stampCls = !d.tb.any ? '' : d.tb.balanced ? 'ok' : 'bad';
     $('#dashRoot').innerHTML = `
-      <div class="dash-next"><span class="t">${esc(text)}</span><button class="btn primary tiny" data-goto="${goto}">${esc(cta)}</button></div>
-      <div class="dash-top">
+      <div class="dash-grid">
         <div class="hero-net${profit ? '' : ' loss'}">
           <div class="hero-label">Net income</div>
           <div class="hero-value">${fmtCur(d.net)}</div>
           <div class="hero-sub"><span class="hero-chip">${profit ? 'Profit' : 'Loss'}</span>Revenue ${fmtCur(d.revenue)} − Expenses ${fmtCur(d.expenses)}</div>
         </div>
-        <div class="tile-tb ${!d.tb.any ? '' : d.tb.balanced ? 'ok' : 'bad'}">
+
+        <aside class="piso-card">
+          <div class="bubble">
+            <div class="bubble-name">Piso says</div>
+            <p class="bubble-t">${esc(text)}</p>
+            <button class="btn primary tiny" data-goto="${goto}">${esc(cta)}</button>
+          </div>
+          <svg class="piso" role="img" aria-label="Piso, the squirrel mascot, holding a calculator"><use href="#piso"/></svg>
+        </aside>
+
+        <div class="ticker">
+          ${tile('Total transactions', d.total, 'Everything you entered')}
+          ${tile('Recorded', d.rec, 'Counted in your books', 'rec')}
+          ${tile('Pending', d.pen, 'Saved, not counted yet', 'pend')}
+          ${tile('Original journal entries', d.orig, 'Everyday money activity')}
+          ${tile('Adjusting entries', d.adj, 'End-of-period fix-ups')}
+        </div>
+
+        <div class="card donut-card">
+          <div class="donut" role="img" aria-label="${d.rec} recorded and ${d.pen} pending out of ${d.total} entries">
+            ${donutSVG(d.rec, d.pen)}
+            <div class="center-t"><b>${d.total ? pct + '%' : '—'}</b><span>${d.total ? 'recorded' : 'no entries'}</span></div>
+          </div>
+          <div>
+            <h3>Recorded vs. pending</h3>
+            <p class="muted">How many of your entries are already counted in your books.</p>
+            <div class="legend">
+              <div><i class="sw-rec"></i>Recorded: ${d.rec} (${pct}%)</div>
+              <div><i class="sw-pen"></i>Pending: ${d.pen} (${d.total ? 100 - pct : 0}%)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tb-stamp ${stampCls}">
           <div class="tile-label">Trial balance status</div>
           <div class="v">${tbV}</div>
           <div class="tile-hint">${d.tb.any ? (d.tb.balanced ? 'Debits equal credits' : 'Off by ' + CUR + money(d.tb.diff)) : 'Record something to see it'}</div>
-        </div>
-      </div>
-      <div class="tiles">
-        ${tile('Total transactions', d.total, 'Everything you entered')}
-        ${tile('Recorded', d.rec, 'Counted in your books', 'rec')}
-        ${tile('Pending', d.pen, 'Saved, not counted yet', 'pend')}
-        ${tile('Original journal entries', d.orig, 'Everyday money activity')}
-        ${tile('Adjusting entries', d.adj, 'End-of-period fix-ups')}
-      </div>
-      <div class="card donut-card">
-        <div class="donut" role="img" aria-label="${d.rec} recorded and ${d.pen} pending out of ${d.total} entries">
-          ${donutSVG(d.rec, d.pen)}
-          <div class="center-t"><b>${d.total ? pct + '%' : '—'}</b><span>${d.total ? 'recorded' : 'no entries'}</span></div>
-        </div>
-        <div>
-          <h3>Recorded vs. pending</h3>
-          <p class="muted">How many of your entries are already counted in your books.</p>
-          <div class="legend">
-            <div><i class="sw-rec"></i>Recorded: ${d.rec} (${pct}%)</div>
-            <div><i class="sw-pen"></i>Pending: ${d.pen} (${d.total ? 100 - pct : 0}%)</div>
-          </div>
         </div>
       </div>`;
   }

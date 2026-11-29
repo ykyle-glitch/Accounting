@@ -6,17 +6,67 @@
   <title>Accounting Management System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-tab="dashboard">
+
+  <!-- Piso, the mascot: drawn once here, reused with <use> -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs><g id="piso-art">
+  <!-- tail -->
+  <path d="M116 207 C192 218 238 172 228 112 C222 78 198 68 204 44 C208 26 186 16 172 32 C162 46 176 60 182 86 C188 116 172 150 136 166 Z" fill="#B59E8D"/>
+  <path d="M176 36 C170 52 186 66 192 92 C198 124 186 168 140 190" fill="none" stroke="#A95D64" stroke-width="6" stroke-linecap="round" opacity=".5"/>
+  <path d="M214 84 C218 100 218 118 212 136 M200 112 C204 130 198 150 186 164" fill="none" stroke="#8F7A6B" stroke-width="3" stroke-linecap="round" opacity=".5"/>
+  <!-- feet -->
+  <ellipse cx="82" cy="201" rx="15" ry="7" fill="#B59E8D"/><ellipse cx="118" cy="201" rx="15" ry="7" fill="#B59E8D"/>
+  <!-- body -->
+  <ellipse cx="100" cy="152" rx="43" ry="50" fill="#B59E8D"/>
+  <ellipse cx="100" cy="160" rx="27" ry="36" fill="#E3DDD8"/>
+  <!-- ears -->
+  <path d="M58 56 C52 38 58 24 62 12 C74 22 84 34 86 48 Z" fill="#B59E8D"/><path d="M63 50 C60 40 63 32 65 25 C71 31 76 38 77 46 Z" fill="#A95D64"/>
+  <path d="M142 56 C148 38 142 24 138 12 C126 22 116 34 114 48 Z" fill="#B59E8D"/><path d="M137 50 C140 40 137 32 135 25 C129 31 124 38 123 46 Z" fill="#A95D64"/>
+  <!-- head -->
+  <ellipse cx="100" cy="82" rx="43" ry="38" fill="#B59E8D"/>
+  <ellipse cx="100" cy="96" rx="21" ry="15" fill="#E3DDD8"/>
+  <ellipse cx="70" cy="95" rx="7" ry="5" fill="#A95D64" opacity=".45"/><ellipse cx="130" cy="95" rx="7" ry="5" fill="#A95D64" opacity=".45"/>
+  <!-- nose, mouth, teeth -->
+  <ellipse cx="100" cy="88" rx="5.5" ry="4" fill="#2B2B2D"/>
+  <path d="M100 92 V97 M92 99 Q100 104 108 99" fill="none" stroke="#2B2B2D" stroke-width="2" stroke-linecap="round"/>
+  <rect x="96" y="100" width="8" height="8" rx="2" fill="#fff" stroke="#2B2B2D" stroke-width="1.6"/>
+  <!-- eyes + glasses -->
+  <circle cx="84" cy="76" r="4.2" fill="#2B2B2D"/><circle cx="116" cy="76" r="4.2" fill="#2B2B2D"/>
+  <circle cx="85.4" cy="74.6" r="1.4" fill="#fff"/><circle cx="117.4" cy="74.6" r="1.4" fill="#fff"/>
+  <circle cx="84" cy="76" r="14" fill="#fff" fill-opacity=".12" stroke="#2B2B2D" stroke-width="3.2"/>
+  <circle cx="116" cy="76" r="14" fill="#fff" fill-opacity=".12" stroke="#2B2B2D" stroke-width="3.2"/>
+  <path d="M98 74 Q100 71 102 74" fill="none" stroke="#2B2B2D" stroke-width="3"/>
+  <path d="M70 72 L62 68 M130 72 L138 68" stroke="#2B2B2D" stroke-width="3" stroke-linecap="round"/>
+  <!-- arms -->
+  <path d="M66 126 C52 138 56 152 70 156" fill="none" stroke="#B59E8D" stroke-width="13" stroke-linecap="round"/>
+  <path d="M134 126 C148 138 144 152 130 156" fill="none" stroke="#B59E8D" stroke-width="13" stroke-linecap="round"/>
+  <!-- calculator -->
+  <rect x="70" y="128" width="60" height="56" rx="7" fill="#2B2B2D"/>
+  <rect x="76" y="134" width="48" height="15" rx="3" fill="#E3DDD8"/>
+  <text x="119" y="146" text-anchor="end" font-family="Montserrat, Arial, sans-serif" font-weight="700" font-size="11" fill="#2B2B2D">₱ 1,250</text>
+  <g fill="#B59E8D">
+    <circle cx="84" cy="159" r="3.6"/><circle cx="100" cy="159" r="3.6"/><circle cx="116" cy="159" r="3.6"/>
+    <circle cx="84" cy="170" r="3.6"/><circle cx="100" cy="170" r="3.6"/>
+  </g>
+  <circle cx="116" cy="170" r="3.6" fill="#892C46"/>
+  <rect x="80" y="177" width="40" height="3.5" rx="1.7" fill="#A95D64"/>
+  <!-- hands over calculator edges -->
+  <circle cx="70" cy="156" r="7.5" fill="#B59E8D"/><circle cx="130" cy="156" r="7.5" fill="#B59E8D"/>
+</g></defs>
+    <symbol id="piso" viewBox="0 0 240 220"><use href="#piso-art"/></symbol>
+    <symbol id="piso-head" viewBox="40 6 120 108"><use href="#piso-art"/></symbol>
+  </svg>
 
   <div class="shell">
 
     <!-- ============ Sidebar ============ -->
     <aside class="side" id="side" aria-label="Main navigation">
       <div class="brand">
-        <span class="logo" aria-hidden="true">₱</span>
+        <svg class="logo" role="img" aria-label="Piso the squirrel"><use href="#piso-head"/></svg>
         <div>
           <strong>Accounting</strong>
           <span>Management System</span>
@@ -105,7 +155,7 @@
         <!-- ============ Dashboard ============ -->
         <section class="panel active" id="tab-dashboard">
           <header class="page-head">
-            <div><h2>Dashboard</h2><p class="muted" id="dashPeriod"></p></div>
+            <div><span class="eyebrow">Overview</span><h2>Dashboard</h2><p class="muted" id="dashPeriod"></p></div>
           </header>
 
           <section class="guide" id="guide">
@@ -127,7 +177,7 @@
         <!-- ============ Chart of Accounts ============ -->
         <section class="panel" id="tab-accounts">
           <header class="page-head">
-            <div><h2>Chart of Accounts</h2><p class="muted">The list of categories your business uses to sort its money.</p></div>
+            <div><span class="eyebrow">Bookkeeping</span><h2>Chart of Accounts</h2><p class="muted">The list of categories your business uses to sort its money.</p></div>
           </header>
 
           <details class="help">
@@ -197,7 +247,7 @@
         <!-- ============ Transactions ============ -->
         <section class="panel" id="tab-transactions">
           <header class="page-head">
-            <div><h2>Business Transactions</h2><p class="muted">Record each thing that happened with your money.</p></div>
+            <div><span class="eyebrow">Bookkeeping</span><h2>Business Transactions</h2><p class="muted">Record each thing that happened with your money.</p></div>
           </header>
           <div class="card"><div id="txFormHost"></div></div>
           <div class="card">
@@ -209,7 +259,7 @@
         <!-- ============ Journal Entries ============ -->
         <section class="panel" id="tab-journal">
           <header class="page-head">
-            <div><h2>Journal Entries</h2><p class="muted">The general journal: every entry in date order, with its debits and credits.</p></div>
+            <div><span class="eyebrow">Bookkeeping</span><h2>Journal Entries</h2><p class="muted">The general journal: every entry in date order, with its debits and credits.</p></div>
             <div class="tools">
               <label class="inline row-inline">Show
                 <select id="jrKind">
@@ -230,7 +280,7 @@
         <!-- ============ Adjusting Entries ============ -->
         <section class="panel" id="tab-adjustments">
           <header class="page-head">
-            <div><h2>Adjusting Entries</h2><p class="muted">Period-end corrections, such as supplies used up or equipment losing value. Each one needs a reason.</p></div>
+            <div><span class="eyebrow">Bookkeeping</span><h2>Adjusting Entries</h2><p class="muted">Period-end corrections, such as supplies used up or equipment losing value. Each one needs a reason.</p></div>
           </header>
           <div class="card"><div id="adjFormHost"></div></div>
           <div class="card">
@@ -242,7 +292,7 @@
         <!-- ============ Trial Balance ============ -->
         <section class="panel" id="tab-trial">
           <header class="page-head">
-            <div><h2>Trial Balance</h2><p class="muted">Balances before adjusting entries. Updates by itself.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Trial Balance</h2><p class="muted">Balances before adjusting entries. Updates by itself.</p></div>
             <div class="tools">
               <label class="check"><input type="checkbox" id="tbAll"> Show accounts with no activity</label>
               <button class="btn" type="button" data-print>Print</button>
@@ -265,7 +315,7 @@
         <!-- ============ Adjusted Trial Balance ============ -->
         <section class="panel" id="tab-adjtrial">
           <header class="page-head">
-            <div><h2>Adjusted Trial Balance</h2><p class="muted">Balances before, the adjusting entries, and balances after.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Adjusted Trial Balance</h2><p class="muted">Balances before, the adjusting entries, and balances after.</p></div>
             <div class="tools">
               <label class="check"><input type="checkbox" id="atbAll"> Show accounts with no activity</label>
               <button class="btn" type="button" data-print>Print</button>
@@ -299,7 +349,7 @@
         <!-- ============ Income Statement ============ -->
         <section class="panel" id="tab-income">
           <header class="page-head">
-            <div><h2>Income Statement</h2><p class="muted">Revenue minus expenses, using balances after adjustments.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Income Statement</h2><p class="muted">Revenue minus expenses, using balances after adjustments.</p></div>
             <div class="tools"><button class="btn" type="button" data-print>Print</button></div>
           </header>
           <div class="card doc">
@@ -311,7 +361,7 @@
         <!-- ============ Owner's Equity ============ -->
         <section class="panel" id="tab-equity">
           <header class="page-head">
-            <div><h2>Statement of Owner's Equity</h2><p class="muted">How the owner's share changed during the year.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Statement of Owner's Equity</h2><p class="muted">How the owner's share changed during the year.</p></div>
             <div class="tools"><button class="btn" type="button" data-print>Print</button></div>
           </header>
           <div class="card doc">
@@ -323,7 +373,7 @@
         <!-- ============ Financial Position ============ -->
         <section class="panel" id="tab-position">
           <header class="page-head">
-            <div><h2>Statement of Financial Position</h2><p class="muted">What the business owns, owes and is worth at the end of the year.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Statement of Financial Position</h2><p class="muted">What the business owns, owes and is worth at the end of the year.</p></div>
             <div class="tools"><button class="btn" type="button" data-print>Print</button></div>
           </header>
           <div class="card doc">
@@ -335,7 +385,7 @@
         <!-- ============ Cash Flow ============ -->
         <section class="panel" id="tab-cashflow">
           <header class="page-head">
-            <div><h2>Statement of Cash Flows</h2><p class="muted">Where cash came from and where it went.</p></div>
+            <div><span class="eyebrow">Reports</span><h2>Statement of Cash Flows</h2><p class="muted">Where cash came from and where it went.</p></div>
             <div class="tools"><button class="btn" type="button" data-print>Print</button></div>
           </header>
           <div class="card doc">
