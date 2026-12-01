@@ -1,6 +1,6 @@
 -- =========================================================
 -- Accounting Management System: Supabase schema
--- Paste this whole file into Supabase > SQL Editor > New query > Run.
+-- Paste this whole file into Supabase > SQL Editor > New query > Run (see SETUP.md).
 -- It is safe to run more than once (it also upgrades an older database).
 -- =========================================================
 

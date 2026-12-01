@@ -367,22 +367,14 @@ td.actions { text-align: right; white-space: nowrap; }
 .dlg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
 .dlg-head h2 { margin: 0 0 4px; font-size: 1.4rem; }
 .dlg-x { border: 1px solid var(--line-strong); background: #fff; border-radius: 6px; width: 34px; height: 34px; font-size: 1rem; cursor: pointer; flex: none; }
-.wiz { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 12px; }
-.wstep { display: flex; gap: 14px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; padding: 16px; }
-.wbody { flex: 1; min-width: 0; }
-.wnum { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; background: var(--vapor); flex: none; }
-.wstep.done .wnum { background: var(--caviar); color: #fff; }
-.wstep h3 { margin-bottom: 6px; }
-.mini-steps { margin: 0 0 12px; padding-left: 20px; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
-textarea.sql { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .78rem; height: 120px; background: var(--beige-soft); }
 .alert { border-radius: 6px; padding: 10px 14px; font-weight: 500; margin-top: 10px; border: 1px solid var(--line-strong); }
 .alert.ok { background: var(--paper); border-left: 4px solid var(--caviar); }
 .alert.bad { background: var(--rose-soft); border-color: var(--mauve); border-left: 4px solid var(--anemone); color: var(--anemone-dark); }
 .alert.info { background: var(--beige-soft); }
-.dlg-foot { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; margin-top: 16px; }
 .dlg-form .field { margin-bottom: 12px; }
 .dlg-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+
+.db-banner { background: var(--anemone); color: #fff; padding: 10px 32px; font-weight: 600; font-size: .84rem; }
 
 /* ---------- Toast ---------- */
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translate(-50%, 30px); background: var(--caviar); color: #fff; padding: 11px 20px; border-radius: 3px; border-left: 4px solid var(--anemone); opacity: 0; pointer-events: none; transition: .25s; z-index: 60; max-width: 90vw; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); font-size: .92rem; }

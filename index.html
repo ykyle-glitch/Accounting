@@ -110,7 +110,7 @@
       </nav>
 
       <div class="side-foot">
-        <button class="db-pill" id="dbStatus" type="button" title="Save your data online with Supabase">Set up database</button>
+        <button class="db-pill" id="dbStatus" type="button" title="Database status">Set up database</button>
       </div>
     </aside>
     <div class="scrim" id="scrim" hidden></div>
@@ -149,6 +149,8 @@
         </label>
         <small class="hint">Every page only shows entries that fall inside this year.</small>
       </section>
+
+      <div class="db-banner" id="dbBanner" role="alert" hidden></div>
 
       <main class="content">
 
@@ -394,18 +396,16 @@
           </div>
         </section>
 
-        <footer class="footer">Your data is saved in your Supabase database, or only in this browser until you set one up.</footer>
+        <footer class="footer">Your data is saved in your Supabase database. If none is connected, it stays in this browser only.</footer>
       </main>
     </div>
   </div>
 
   <dialog id="accDialog" class="dlg dlg-sm" aria-label="Edit account"></dialog>
-  <dialog id="dbDialog" class="dlg" aria-label="Set up your database"></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
-  <script src="schema-sql.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

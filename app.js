@@ -13,7 +13,6 @@
   const STORE_KEY = 'ams-v1';              // browser-only mode: everything
   const SETTINGS_KEY = 'ams-settings-v1';  // database mode: only the year settings
   const GUIDE_KEY = 'ams-guide-hidden';
-  const CFG_KEY = 'ams-supabase-config';   // keys pasted into the setup wizard
   const CUR = '₱';
   const NORMAL = { Asset: 'Debit', Liability: 'Credit', Equity: 'Credit', Revenue: 'Credit', Expense: 'Debit' };
   const TYPE_HELP = {
@@ -70,11 +69,8 @@
   }
 
   /* ---------- Database connection (Supabase) ---------- */
+  // The connection details live in config.js (see SETUP.md). Nothing is typed into the app.
   function readCfg() {
-    try {
-      const c = JSON.parse(localStorage.getItem(CFG_KEY));
-      if (c && c.url && c.key) return c;
-    } catch (e) { /* ignore */ }
     const u = window.SUPABASE_URL, k = window.SUPABASE_ANON_KEY;
     if (u && k && !/YOUR-/i.test(u + k)) return { url: u, key: k };
     return null;
@@ -90,15 +86,15 @@
     const m = String((err && (err.message || err.details)) || err || '');
     const code = err && err.code;
     if (code === 'PGRST204' || code === '42703' || /column .*status.* does not exist|'status' column/i.test(m))
-      return { kind: 'migrate', msg: 'Your database needs a small update (a new "status" column). Run the SQL in step 3 again. It is safe to run twice.' };
+      return { kind: 'migrate', msg: 'Your database needs a small update (a new "status" column). Run supabase-schema.sql again in the Supabase SQL Editor. It is safe to run twice.' };
     if (code === 'PGRST205' || code === '42P01' || /could not find the table|relation .* does not exist/i.test(m))
-      return { kind: 'tables', msg: "Connected, but the tables don't exist yet. Do step 3 (copy and run the SQL)." };
+      return { kind: 'tables', msg: "Connected, but the tables don't exist yet. Run supabase-schema.sql in the Supabase SQL Editor to create them." };
     if (code === '42501' || /permission denied|row-level security/i.test(m))
-      return { kind: 'perm', msg: 'Supabase blocked access. Run the SQL in step 3 again. It sets the access rules.' };
+      return { kind: 'perm', msg: 'Supabase blocked access. Run supabase-schema.sql again in the Supabase SQL Editor. It sets the access rules.' };
     if (/invalid api key|jwt|apikey/i.test(m) || (err && err.status === 401))
-      return { kind: 'key', msg: 'Supabase did not accept that key. Copy the public "anon" or "publishable" key again.' };
+      return { kind: 'key', msg: 'Supabase did not accept the key in config.js. Copy the public "anon" or "publishable" key again.' };
     if (/failed to fetch|networkerror|load failed|fetch/i.test(m))
-      return { kind: 'network', msg: "Couldn't reach Supabase. Check your internet and that the Project URL is exactly right." };
+      return { kind: 'network', msg: "Couldn't reach Supabase. Check your internet and that SUPABASE_URL in config.js is exactly right." };
     return { kind: 'other', msg: m || 'Something went wrong.' };
   }
 
@@ -241,148 +237,14 @@
     const map = {
       loading: ['Connecting…', 'loading'],
       ok: ['Database connected', 'ok'],
-      local: ['Set up database', 'local'],
-      error: ['Fix database', 'error']
+      local: ['Saved in this browser', 'local'],
+      error: ['Database problem', 'error']
     };
     el.textContent = map[kind][0];
     el.className = 'db-pill ' + map[kind][1];
-    el.title = detail || (kind === 'local' ? 'Your data is only saved in this browser. Click to save it online with Supabase.' : 'Database settings');
-  }
-
-  /* ---------- Database setup wizard ---------- */
-  function checkKeyShape(url, key) {
-    if (!/^https?:\/\/[^\s/]+/i.test(url)) return 'The Project URL should look like https://abcdxyz.supabase.co';
-    if (key.length < 20) return 'That key looks too short. Copy the whole thing.';
-    if (/^sb_secret_/i.test(key)) return 'That is a SECRET key. Please use the public one (called "anon" or "publishable").';
-    const parts = key.split('.');
-    if (parts.length === 3) {
-      try {
-        const p = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-        if (p.role === 'service_role') return 'That is the secret "service_role" key. Please use the public "anon" key instead.';
-      } catch (e) { /* not decodable: let Supabase decide */ }
-    }
-    return '';
-  }
-  const cleanUrl = u => u.trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
-  const showMsg = (el, kind, text) => { el.hidden = false; el.className = 'alert ' + kind; el.textContent = text; };
-
-  function openDbWizard(reason) {
-    const dlg = $('#dbDialog');
-    if (!dlg || !dlg.showModal) { toast('Your browser cannot show the setup window. Please update it.', true); return; }
-    const saved = (() => { try { return JSON.parse(localStorage.getItem(CFG_KEY)); } catch (e) { return null; } })();
-    const cur = readCfg() || {};
-    const sql = window.AMS_SCHEMA_SQL || '-- Open the file supabase-schema.sql in your project folder and paste its contents here.';
-
-    dlg.innerHTML = `<div class="dlg-in">
-      <div class="dlg-head">
-        <div><h2>Save your data online</h2>
-        <p class="muted">Supabase is a free online database. You only set it up once (about 5 minutes). Until then your data stays in this browser only.</p></div>
-        <button class="dlg-x" type="button" data-close aria-label="Close">✕</button>
-      </div>
-      <div class="alert bad" id="wzReason" hidden></div>
-      <ol class="wiz">
-        <li class="wstep" id="wz1"><span class="wnum">1</span><div class="wbody">
-          <h3>Make a free Supabase project</h3>
-          <ol class="mini-steps">
-            <li>Open Supabase and sign up (Google or GitHub is quickest).</li>
-            <li>Press <b>New project</b>. Name it <i>accounting</i>, make up a database password (write it down), and pick the region closest to you.</li>
-            <li>Press <b>Create new project</b> and wait about 2 minutes.</li>
-          </ol>
-          <a class="btn primary" href="https://supabase.com/dashboard" target="_blank" rel="noopener">Open Supabase ↗</a>
-        </div></li>
-        <li class="wstep" id="wz2"><span class="wnum">2</span><div class="wbody">
-          <h3>Paste your two keys</h3>
-          <p>Inside your project press the <b>Connect</b> button at the top (or go to <b>Project Settings → API</b>). Copy these two things:</p>
-          <div class="field"><label for="wzUrl">Project URL</label><input id="wzUrl" placeholder="https://abcdxyz.supabase.co" autocomplete="off" spellcheck="false"></div>
-          <div class="field"><label for="wzKey">Public key (named "anon" or "publishable")</label><input id="wzKey" placeholder="eyJhbGciOi…  or  sb_publishable_…" autocomplete="off" spellcheck="false">
-            <small class="hint">Never paste the secret or "service_role" key.</small></div>
-          <button class="btn secondary" id="wzTest" type="button">Test connection</button>
-          <div class="alert" id="wzMsg2" hidden></div>
-        </div></li>
-        <li class="wstep" id="wz3"><span class="wnum">3</span><div class="wbody">
-          <h3>Create the tables (one copy and paste)</h3>
-          <p>In Supabase open <b>SQL Editor</b> (left menu) → <b>New query</b>. Paste the SQL below and press <b>Run</b>. You should see "Success".</p>
-          <textarea class="sql" id="wzSql" readonly spellcheck="false"></textarea>
-          <div class="row">
-            <button class="btn soft" id="wzCopy" type="button">Copy the SQL</button>
-            <a class="btn ghost" id="wzSqlLink" href="https://supabase.com/dashboard" target="_blank" rel="noopener">Open SQL Editor ↗</a>
-            <button class="btn secondary" id="wzCheck" type="button">Check my database</button>
-          </div>
-          <div class="alert" id="wzMsg3" hidden></div>
-          <div class="row" id="wzAfter" hidden>
-            <button class="btn primary" id="wzStart" type="button">Start using my database</button>
-            <button class="btn ghost" id="wzUpload" type="button" hidden>Copy my current browser data into the database</button>
-          </div>
-        </div></li>
-      </ol>
-      <div class="dlg-foot">
-        <button class="btn ghost" type="button" data-close>Not now, keep using this browser only</button>
-        ${saved ? '<button class="link-danger" type="button" id="wzOff">Disconnect database</button>' : ''}
-      </div></div>`;
-
-    const url = $('#wzUrl', dlg), key = $('#wzKey', dlg), sqlBox = $('#wzSql', dlg);
-    url.value = cur.url || ''; key.value = cur.key || ''; sqlBox.value = sql;
-    if (reason) showMsg($('#wzReason', dlg), 'bad', reason);
-
-    const syncLink = () => {
-      const m = cleanUrl(url.value).match(/^https:\/\/([a-z0-9]+)\.supabase\.co/i);
-      $('#wzSqlLink', dlg).href = m ? `https://supabase.com/dashboard/project/${m[1]}/sql/new` : 'https://supabase.com/dashboard';
-    };
-    url.addEventListener('input', syncLink); syncLink();
-
-    const clientFromForm = () => {
-      const u = cleanUrl(url.value), k = key.value.trim();
-      const bad = checkKeyShape(u, k);
-      if (bad) { showMsg($('#wzMsg2', dlg), 'bad', bad); return null; }
-      if (!hasSdk) { showMsg($('#wzMsg2', dlg), 'bad', "The Supabase helper didn't load. Check your internet connection and refresh the page."); return null; }
-      return { c: { url: u, key: k }, client: mkClient({ url: u, key: k }) };
-    };
-
-    $('#wzTest', dlg).addEventListener('click', async e => {
-      const made = clientFromForm(); if (!made) return;
-      const btn = e.currentTarget; btn.disabled = true;
-      const r = await probe(made.client); btn.disabled = false;
-      if (r.ok || ['tables', 'migrate', 'perm'].includes(r.kind)) {
-        try { localStorage.setItem(CFG_KEY, JSON.stringify(made.c)); } catch (err) { /* ignore */ }
-        $('#wz2', dlg).classList.add('done');
-        showMsg($('#wzMsg2', dlg), 'ok', r.ok ? 'Connected! Your tables are ready too. Press "Check my database" in step 3.' : 'Connected! Now do step 3 to create the tables.');
-      } else showMsg($('#wzMsg2', dlg), 'bad', r.msg);
-    });
-
-    $('#wzCopy', dlg).addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(sqlBox.value); toast('Copied! Now paste it in the Supabase SQL Editor.'); }
-      catch (e) { sqlBox.select(); document.execCommand && document.execCommand('copy'); toast('Copied! Now paste it in the Supabase SQL Editor.'); }
-    });
-
-    $('#wzCheck', dlg).addEventListener('click', async e => {
-      const made = clientFromForm();
-      if (!made) { showMsg($('#wzMsg3', dlg), 'bad', 'Fill in step 2 first.'); return; }
-      const btn = e.currentTarget; btn.disabled = true;
-      const r = await probe(made.client); btn.disabled = false;
-      const msg = $('#wzMsg3', dlg);
-      if (!r.ok) { showMsg(msg, 'bad', r.msg + (r.kind === 'tables' || r.kind === 'migrate' ? ' (If you just ran it, wait 10 seconds and press Check again.)' : '')); return; }
-      try { localStorage.setItem(CFG_KEY, JSON.stringify(made.c)); } catch (err) { /* ignore */ }
-      $('#wz2', dlg).classList.add('done'); $('#wz3', dlg).classList.add('done');
-      showMsg(msg, 'ok', 'All set! Your database is ready.');
-      $('#wzAfter', dlg).hidden = false;
-      const local = readLocalData();
-      if (!useDB && local && local.entries.length) $('#wzUpload', dlg).hidden = false;
-      $('#wzUpload', dlg).onclick = async ev => {
-        const b = ev.currentTarget; b.disabled = true;
-        try { await makeStore(made.client).replaceAll(local.accounts, local.entries); toast(' Your data is now in the database.'); b.hidden = true; }
-        catch (err) { fail(err); b.disabled = false; }
-      };
-    });
-
-    $('#wzStart', dlg).addEventListener('click', () => location.reload());
-    const off = $('#wzOff', dlg);
-    if (off) off.addEventListener('click', () => {
-      if (!confirm('Stop using the database and go back to saving only in this browser?')) return;
-      try { localStorage.removeItem(CFG_KEY); } catch (e) { /* ignore */ }
-      location.reload();
-    });
-    dlg.onclick = e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); };
-    dlg.showModal();
+    el.title = detail || (kind === 'local' ? 'No database connected. Your data is only saved in this browser. To save it online, follow SETUP.md.' : 'Database status');
+    const banner = $('#dbBanner');
+    if (banner) { banner.hidden = kind !== 'error'; banner.textContent = kind === 'error' ? (detail || '') : ''; }
   }
 
   /* ---------- Accounting period (calendar or fiscal year) ---------- */
@@ -1497,7 +1359,7 @@
     $('#tbAll').addEventListener('change', renderTrial);
     $('#atbAll').addEventListener('change', renderAdjTrial);
     $('#jrKind').addEventListener('change', renderJournal);
-    $('#dbStatus').addEventListener('click', () => openDbWizard());
+    $('#dbStatus').addEventListener('click', () => toast($('#dbStatus').title, $('#dbStatus').classList.contains('error')));
     $('#menuBtn').addEventListener('click', () => (document.body.classList.contains('nav-open') ? closeMenu() : openMenu()));
     $('#scrim').addEventListener('click', closeMenu);
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
@@ -1566,12 +1428,11 @@
         const why = explainErr(err);
         setDbStatus('error', why.msg);
         renderAll();
-        openDbWizard(why.msg);
         return;
       }
     } else {
-      setDbStatus('local');
-      if (cfg && !hasSdk) toast("The online database helper didn't load. Check your internet connection, then refresh.", true);
+      if (!(cfg && !hasSdk)) setDbStatus('local');
+      if (cfg && !hasSdk) setDbStatus('error', "config.js has your Supabase details, but the Supabase library didn't load. Check your internet connection, then refresh.");
     }
     $('#accountForm').normal.value = NORMAL[$('#accountForm').type.value];
     renderAll();
