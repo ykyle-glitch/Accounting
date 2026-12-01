@@ -205,13 +205,14 @@
           }
         }
       },
+      async addAccounts(list) { if (client && list.length) unwrap(await client.from('accounts').insert(list)); },
       async setStatus(id, status) { if (client) unwrap(await client.from('entries').update({ status }).eq('id', id)); },
       async removeEntry(id) { if (client) unwrap(await client.from('entries').delete().eq('id', id)); }, // lines go by cascade
       async replaceAll(accounts, entries) {
         if (!client) return;
         unwrap(await client.from('entries').delete().not('id', 'is', null));
         unwrap(await client.from('accounts').delete().not('code', 'is', null));
-        unwrap(await client.from('accounts').insert(accounts));
+        if (accounts.length) unwrap(await client.from('accounts').insert(accounts));
         if (entries.length) {
           unwrap(await client.from('entries').insert(entries.map(entryRow)));
           unwrap(await client.from('entry_lines').insert(entries.flatMap(lineRows)));
@@ -401,6 +402,15 @@
     });
 
     $('#accBody').addEventListener('click', async e => {
+      const starter = e.target.closest('[data-starter]');
+      if (starter) {
+        const have = new Set(state.accounts.map(a => a.code));
+        const add = freshState().accounts.filter(a => !have.has(a.code));
+        if (!(await guarded(null, () => store.addAccounts(add)))) return;
+        state.accounts = [...state.accounts, ...add];
+        save(); renderAll(); toast('Starter accounts added.');
+        return;
+      }
       const edit = e.target.closest('[data-edit-acct]');
       if (edit) { openAccountEditor(edit.dataset.editAcct); return; }
       const btn = e.target.closest('[data-del-acct]');
@@ -489,7 +499,7 @@
         <td class="num">${n ? n + ' time' + (n > 1 ? 's' : '') : '—'}</td>
         <td class="actions"><button class="link-edit" data-edit-acct="${esc(a.code)}">Edit</button><button class="link-danger" data-del-acct="${esc(a.code)}" title="${n ? 'Already used, cannot remove' : 'Remove this account'}">Remove</button></td>
       </tr>`;
-    }).join('') : `<tr><td colspan="6" class="empty">Nothing here yet. Add your first account above.</td></tr>`;
+    }).join('') : `<tr><td colspan="6" class="empty">${state.accounts.length ? 'No accounts of this type.' : 'No accounts yet. Add your first one above, or <button class="link" type="button" data-starter>add the common starter accounts</button>.'}</td></tr>`;
   }
 
   /* =========================================================
@@ -1352,8 +1362,10 @@
       cancelEdits();
       const fresh = freshState();
       fresh.settings = state.settings;
-      if (!(await guarded($('#btnReset'), () => store.replaceAll(fresh.accounts, [])))) return;
-      state = fresh; save(); renderAll(); toast('Fresh start.');
+      fresh.accounts = []; // a true clean slate: the starter accounts can be added back with one button
+      if (!(await guarded($('#btnReset'), () => store.replaceAll([], [])))) return;
+      try { localStorage.setItem('ams-seeded', '1'); } catch (e) { /* ignore */ }
+      state = fresh; save(); renderAll(); toast('Everything was cleared. Add your own accounts, or load the starter accounts.');
     });
     $$('[data-print]').forEach(b => b.addEventListener('click', () => window.print()));
     $('#tbAll').addEventListener('change', renderTrial);
@@ -1414,7 +1426,10 @@
       setDbStatus('loading');
       try {
         let data = await store.load();
-        if (!data.accounts.length && !data.entries.length) {
+        let seeded = false;
+        try { seeded = !!localStorage.getItem('ams-seeded'); } catch (e) { /* ignore */ }
+        if (!data.accounts.length && !data.entries.length && !seeded) {
+          try { localStorage.setItem('ams-seeded', '1'); } catch (e) { /* ignore */ }
           // Brand-new database with no starter accounts: add the common ones so the app is usable straight away
           await store.replaceAll(defaultAccounts(), []);
           data = await store.load();
