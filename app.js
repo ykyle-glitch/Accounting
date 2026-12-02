@@ -123,7 +123,7 @@
 
   const freshState = () => ({
     settings: { mode: 'calendar', fyStart: 4, year: new Date().getFullYear(), biz: 'My Business' },
-    accounts: defaultAccounts(),
+    accounts: [],
     // { id, kind: 'transaction'|'adjustment', status: 'recorded'|'pending', date, desc, comment, lines: [{acct, debit, credit}] }
     entries: []
   });
@@ -205,7 +205,6 @@
           }
         }
       },
-      async addAccounts(list) { if (client && list.length) unwrap(await client.from('accounts').insert(list)); },
       async setStatus(id, status) { if (client) unwrap(await client.from('entries').update({ status }).eq('id', id)); },
       async removeEntry(id) { if (client) unwrap(await client.from('entries').delete().eq('id', id)); }, // lines go by cascade
       async replaceAll(accounts, entries) {
@@ -245,7 +244,12 @@
     el.className = 'db-pill ' + map[kind][1];
     el.title = detail || (kind === 'local' ? 'No database connected. Your data is only saved in this browser. To save it online, follow SETUP.md.' : 'Database status');
     const banner = $('#dbBanner');
-    if (banner) { banner.hidden = kind !== 'error'; banner.textContent = kind === 'error' ? (detail || '') : ''; }
+    if (banner) {
+      banner.hidden = !(kind === 'error' || kind === 'local');
+      banner.className = 'db-banner' + (kind === 'local' ? ' info' : '');
+      banner.textContent = kind === 'error' ? (detail || '')
+        : kind === 'local' ? 'No database connected: everything you add is saved only in this browser, not in Supabase. Put your Project URL and key in config.js (see SETUP.md).' : '';
+    }
   }
 
   /* ---------- Accounting period (calendar or fiscal year) ---------- */
@@ -390,7 +394,7 @@
       state.accounts.push(acc);
       save();
       delete form.code.dataset.touched; form.name.value = ''; syncType();
-      renderAll(); toast(`Added ${code} · ${name}`);
+      renderAll(); toast(useDB ? `Added ${code} · ${name} (saved to Supabase)` : `Added ${code} · ${name} (saved in this browser only)`);
       form.name.focus();
     });
 
@@ -402,15 +406,6 @@
     });
 
     $('#accBody').addEventListener('click', async e => {
-      const starter = e.target.closest('[data-starter]');
-      if (starter) {
-        const have = new Set(state.accounts.map(a => a.code));
-        const add = freshState().accounts.filter(a => !have.has(a.code));
-        if (!(await guarded(null, () => store.addAccounts(add)))) return;
-        state.accounts = [...state.accounts, ...add];
-        save(); renderAll(); toast('Starter accounts added.');
-        return;
-      }
       const edit = e.target.closest('[data-edit-acct]');
       if (edit) { openAccountEditor(edit.dataset.editAcct); return; }
       const btn = e.target.closest('[data-del-acct]');
@@ -499,7 +494,7 @@
         <td class="num">${n ? n + ' time' + (n > 1 ? 's' : '') : '—'}</td>
         <td class="actions"><button class="link-edit" data-edit-acct="${esc(a.code)}">Edit</button><button class="link-danger" data-del-acct="${esc(a.code)}" title="${n ? 'Already used, cannot remove' : 'Remove this account'}">Remove</button></td>
       </tr>`;
-    }).join('') : `<tr><td colspan="6" class="empty">${state.accounts.length ? 'No accounts of this type.' : 'No accounts yet. Add your first one above, or <button class="link" type="button" data-starter>add the common starter accounts</button>.'}</td></tr>`;
+    }).join('') : `<tr><td colspan="6" class="empty">${state.accounts.length ? 'No accounts of this type.' : 'No accounts yet. Add your first one using the form above.'}</td></tr>`;
   }
 
   /* =========================================================
@@ -1324,6 +1319,7 @@
     cancelEdits();
     const next = freshState();
     next.settings = state.settings;
+    next.accounts = defaultAccounts(); // the example needs these accounts; they are only used for the example
     const p = period();
     const T = (n, desc, lines, kind = 'transaction', comment = '', status = 'recorded') =>
       next.entries.push({ id: uid(), kind, status, date: addDays(p.start, n), desc, comment, lines: lines.map(([acct, debit, credit]) => ({ acct, debit, credit })) });
@@ -1362,10 +1358,8 @@
       cancelEdits();
       const fresh = freshState();
       fresh.settings = state.settings;
-      fresh.accounts = []; // a true clean slate: the starter accounts can be added back with one button
       if (!(await guarded($('#btnReset'), () => store.replaceAll([], [])))) return;
-      try { localStorage.setItem('ams-seeded', '1'); } catch (e) { /* ignore */ }
-      state = fresh; save(); renderAll(); toast('Everything was cleared. Add your own accounts, or load the starter accounts.');
+      state = fresh; save(); renderAll(); toast('Everything was cleared. Start by adding your accounts.');
     });
     $$('[data-print]').forEach(b => b.addEventListener('click', () => window.print()));
     $('#tbAll').addEventListener('change', renderTrial);
@@ -1425,16 +1419,7 @@
     if (useDB) {
       setDbStatus('loading');
       try {
-        let data = await store.load();
-        let seeded = false;
-        try { seeded = !!localStorage.getItem('ams-seeded'); } catch (e) { /* ignore */ }
-        if (!data.accounts.length && !data.entries.length && !seeded) {
-          try { localStorage.setItem('ams-seeded', '1'); } catch (e) { /* ignore */ }
-          // Brand-new database with no starter accounts: add the common ones so the app is usable straight away
-          await store.replaceAll(defaultAccounts(), []);
-          data = await store.load();
-          toast('We added the starter accounts to your new database.');
-        }
+        const data = await store.load();
         state.accounts = data.accounts;
         state.entries = data.entries;
         setDbStatus('ok');

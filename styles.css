@@ -375,6 +375,7 @@ td.actions { text-align: right; white-space: nowrap; }
 .dlg-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
 
 .db-banner { background: var(--anemone); color: #fff; padding: 10px 32px; font-weight: 600; font-size: .84rem; }
+.db-banner.info { background: var(--caviar); }
 
 /* ---------- Toast ---------- */
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translate(-50%, 30px); background: var(--caviar); color: #fff; padding: 11px 20px; border-radius: 3px; border-left: 4px solid var(--anemone); opacity: 0; pointer-events: none; transition: .25s; z-index: 60; max-width: 90vw; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); font-size: .92rem; }
