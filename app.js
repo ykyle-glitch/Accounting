@@ -93,9 +93,9 @@
     if (code === '42501' || /permission denied|row-level security/i.test(m))
       return { kind: 'perm', msg: 'Supabase blocked access. Run supabase-schema.sql again in the Supabase SQL Editor. It sets the access rules.' };
     if (/invalid api key|jwt|apikey/i.test(m) || (err && err.status === 401))
-      return { kind: 'key', msg: 'Supabase did not accept the key in config.js. Copy the public "anon" or "publishable" key again.' };
+      return { kind: 'key', msg: 'Supabase did not accept the key in Config.js. Copy the public "anon" or "publishable" key again.' };
     if (/failed to fetch|networkerror|load failed|fetch/i.test(m))
-      return { kind: 'network', msg: "Couldn't reach Supabase. Check your internet and that SUPABASE_URL in config.js is exactly right." };
+      return { kind: 'network', msg: "Couldn't reach Supabase. Check your internet and that SUPABASE_URL in Config.js is exactly right." };
     return { kind: 'other', msg: m || 'Something went wrong.' };
   }
 
@@ -249,7 +249,7 @@
       banner.hidden = !(kind === 'error' || kind === 'local');
       banner.className = 'db-banner' + (kind === 'local' ? ' info' : '');
       banner.textContent = kind === 'error' ? (detail || '')
-        : kind === 'local' ? 'No database connected: everything you add is saved only in this browser, not in Supabase. Put your Project URL and key in config.js (see SETUP.md).' : '';
+        : kind === 'local' ? 'No database connected: everything you add is saved only in this browser, not in Supabase. Put your Project URL and key in Config.js (see SETUP.md).' : '';
     }
   }
 
@@ -1433,7 +1433,7 @@
       }
     } else {
       if (!(cfg && !hasSdk)) setDbStatus('local');
-      if (cfg && !hasSdk) setDbStatus('error', "config.js has your Supabase details, but the Supabase library didn't load. Check your internet connection, then refresh.");
+      if (cfg && !hasSdk) setDbStatus('error', "Config.js has your Supabase details, but the Supabase library didn't load. Check your internet connection, then refresh.");
     }
     $('#accountForm').normal.value = NORMAL[$('#accountForm').type.value];
     renderAll();
