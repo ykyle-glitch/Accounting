@@ -7,4 +7,4 @@
 // Leave the placeholders as they are to run without a database (data stays in this browser).
 // =========================================================
 SUPABASE_URL = "https://wfbnxrhwlqyfuuesutba.supabase.co";
-SUPABASE_ANON_KEY = "aeyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndmYm54cmh3bHF5ZnV1ZXN1dGJhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQwMzg2OTAsImV4cCI6MjEwOTYxNDY5MH0.IiG54pz4IeoSilaq8lQ4xsWypJUyhc06zAjVBwvgntM";
+SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndmYm54cmh3bHF5ZnV1ZXN1dGJhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQwMzg2OTAsImV4cCI6MjEwOTYxNDY5MH0.IiG54pz4IeoSilaq8lQ4xsWypJUyhc06zAjVBwvgntM";
